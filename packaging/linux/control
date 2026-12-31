@@ -1,5 +1,5 @@
 Package: quills
-Version: 0.1.9
+Version: 0.1.10
 Architecture: amd64
 Section: utils
 Priority: optional
