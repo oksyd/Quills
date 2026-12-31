@@ -1,0 +1,22 @@
+# Only send build inputs to the Docker daemon.
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!build.rs
+!LICENSE
+!README.md
+!src/
+!tests/
+!.github/scripts/privacy.py
+!resources/
+!packaging/linux/
+**/.env*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.db*
+**/*.sqlite*
+**/*.log
+**/__pycache__/

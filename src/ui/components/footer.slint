@@ -1,0 +1,43 @@
+import { Button } from "std-widgets.slint";
+import { State, Line, Action } from "common.slint";
+
+// Keep the page still during normal, asynchronous saves.
+export component Footer inherits Rectangle {
+    private property <bool> error: State.save-failed;
+    height: error ? 72px : (State.page == 6 && State.notice == "" ? 0px : 48px);
+    visible: self.height > 0px;
+    Line { y: 0px; }
+    HorizontalLayout {
+        cross-axis-alignment: center; spacing: 12px;
+        padding-left: 18px; padding-right: 18px;
+        if State.page != 6 && !root.error: Action {
+            width: 144px; height: 34px;
+            label: @tr("Reset page");
+            activate => { State.action("reset"); }
+            Image {
+                x: 7px; width: 18px; height: 18px;
+                source: @image-url("../icons/reset.svg"); colorize: State.muted;
+                accessible-role: none;
+            }
+            Text {
+                x: 33px; text: parent.label; font-size: 14px; color: State.muted;
+                vertical-alignment: center; accessible-role: none;
+            }
+        }
+        Text {
+            text: root.error ? State.save-error : State.notice != "" ? State.notice :
+                State.saving ? @tr("Saving…") :
+                @tr("Changes save automatically");
+            horizontal-stretch: 1; min-width: 0px;
+            font-size: 13px; color: root.error ? (State.dark ? #ffbc9d : #a3391a) : State.muted;
+            horizontal-alignment: right;
+            wrap: word-wrap; overflow: elide; vertical-alignment: center;
+        }
+        if root.error: Button {
+            text: @tr("Retry"); clicked => { State.action("autosave"); }
+        }
+        if root.error: Button {
+            text: @tr("Discard unsaved"); clicked => { State.action("reload"); }
+        }
+    }
+}

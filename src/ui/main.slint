@@ -1,0 +1,95 @@
+import { ScrollView } from "std-widgets.slint";
+import { EntryRow, AppRow, ConflictRow, DomainRow, State, Action } from "components/common.slint";
+import { Header } from "components/header.slint";
+import { Footer } from "components/footer.slint";
+import { GeneralPage } from "pages/general.slint";
+import { Keyboard } from "components/keyboard.slint";
+import { InputPage } from "pages/typing.slint";
+import { CandidatePage } from "pages/input.slint";
+import { DictionaryPage } from "pages/dictionary.slint";
+import { AppsPage, PrivacyPage, Preferences, AppOption } from "pages/preferences.slint";
+import { AboutPage } from "pages/data.slint";
+export { EntryRow, AppRow, ConflictRow, DomainRow, State, Keyboard, Preferences, AppOption }
+
+export component SettingsWindow inherits Window {
+    title: @tr("Quills · Settings");
+    icon: @image-url("../../resources/icons/quills.svg");
+    preferred-width: 952px; preferred-height: 758px;
+    min-width: 880px; min-height: 640px;
+    no-frame: true;
+    resize-border-width: self.maximized ? 0px : 6px;
+    background: transparent;
+    default-font-size: 14px;
+    default-font-family: "Noto Sans CJK SC";
+
+    private property <length> gutter: max(39px, (self.width - 1024px) / 2);
+    private property <[string]> labels: [
+        @tr("General"), @tr("Input"), @tr("Candidates"),
+        @tr("Dictionaries"), @tr("App preferences"), @tr("Privacy & sync"), @tr("About & updates")
+    ];
+
+    function select-page(index: int) {
+        if State.page != index { State.notice = ""; }
+        State.page = index;
+        scroller.content-y = 0px;
+    }
+    Rectangle {
+        background: State.bg;
+        border-radius: root.maximized ? 0px : 19px;
+        border-width: root.maximized ? 0px : 1px;
+        border-color: State.line;
+    }
+    header := Header {
+        y: 0px; labels: root.labels;
+        maximized: root.maximized;
+        navigate(i) => { root.select-page(i); }
+        toggle-maximize => { root.maximized = !root.maximized; }
+        close-window => { State.action("close"); }
+    }
+    scroller := ScrollView {
+        y: header.height;
+        height: root.height - header.height - footer.height;
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            padding-top: 9px; padding-bottom: 12px;
+            padding-left: root.gutter; padding-right: root.gutter;
+            spacing: 14px; alignment: start;
+            if State.page >= 4: HorizontalLayout {
+                spacing: 14px; alignment: start;
+                Action {
+                    width: State.en ? 98px : 78px; height: 36px;
+                    label: @tr("Back to General");
+                    activate => { root.select-page(0); }
+                    Image {
+                        x: 1px; width: 24px; height: 24px;
+                        source: @image-url("icons/down.svg"); transform-rotation: 90deg;
+                        colorize: State.muted; accessible-role: none;
+                    }
+                    Text {
+                        x: 27px; text: root.labels[0]; color: State.muted;
+                        font-size: 16px; vertical-alignment: center; accessible-role: none;
+                    }
+                }
+                Text {
+                    text: root.labels[State.page]; color: State.ink;
+                    font-size: 20px; font-weight: 600; vertical-alignment: center;
+                }
+            }
+            if State.page == 0: GeneralPage {
+                row-height: clamp(floor((scroller.height - 293px) / 5px) * 1px, 46px, 70px);
+                labels: root.labels;
+                navigate(i) => { root.select-page(i); }
+            }
+            if State.page == 1: InputPage {}
+            if State.page == 2: CandidatePage {}
+            if State.page == 3: DictionaryPage {}
+            if State.page == 4: AppsPage {}
+            if State.page == 5: PrivacyPage {}
+            if State.page == 6: AboutPage {}
+        }
+    }
+    footer := Footer {
+        x: root.gutter; y: root.height - self.height;
+        width: root.width - self.x * 2;
+    }
+}

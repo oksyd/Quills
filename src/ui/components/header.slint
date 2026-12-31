@@ -1,0 +1,88 @@
+import { Action, State } from "common.slint";
+
+component Tab inherits Action {
+    in property <bool> selected;
+    height: 38px;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    Text {
+        x: 0px; width: parent.width;
+        text: root.label; color: root.selected ? State.ink : State.muted;
+        font-size: State.en ? 15px : 16px;
+        font-weight: root.selected ? 700 : 400;
+        vertical-alignment: center; horizontal-alignment: center;
+        accessible-role: none;
+    }
+    if root.selected: Rectangle {
+        y: parent.height; height: 2.5px; width: 28px; border-radius: 2px;
+        background: State.ink;
+    }
+}
+
+component WindowButton inherits Action {
+    in property <image> icon;
+    width: 34px; height: 34px;
+    border-radius: 17px;
+    Image {
+        source: root.icon; width: 24px; height: 24px;
+        colorize: root.hovered ? State.ink : State.muted;
+        accessible-role: none;
+    }
+}
+
+export component Header inherits Rectangle {
+    in property <bool> maximized;
+    in property <[string]> labels;
+    callback navigate(int);
+    callback toggle-maximize;
+    callback close-window;
+    height: 82px;
+    WindowMoveArea {
+        TouchArea { double-clicked => { root.toggle-maximize(); } }
+    }
+    Image {
+        x: 27px; y: 18px; width: 46px; height: 46px;
+        source: @image-url("../../../resources/icons/quills.svg");
+        accessible-role: none;
+    }
+    Image {
+        x: 78px; y: 28px; width: 72px; height: 27px;
+        source: @image-url("../icons/wordmark.svg");
+        colorize: State.ink;
+        accessible-label: "Quills";
+    }
+    tabs := HorizontalLayout {
+        cross-axis-alignment: center;
+        x: (root.width - self.width) / 2;
+        width: self.preferred-width;
+        height: root.height;
+        spacing: State.en ? 8px : 16px;
+        for title[i] in [root.labels[0],root.labels[1],root.labels[2],root.labels[3]]: Tab {
+            width: State.en ? (i < 2 ? 86px : 109px) : 78px;
+            label: title;
+            selected: State.page == i || (i == 0 && State.page >= 4);
+            activate => { root.navigate(i); }
+        }
+    }
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        x: root.width - self.width - 19px;
+        width: self.preferred-width;
+        spacing: 9px;
+        WindowButton {
+            label: @tr("Minimize");
+            icon: @image-url("../icons/minimize.svg");
+            activate => { State.action("minimize"); }
+        }
+        WindowButton {
+            label: root.maximized ? @tr("Restore") : @tr("Maximize");
+            icon: root.maximized ? @image-url("../icons/restore.svg") : @image-url("../icons/maximize.svg");
+            activate => { root.toggle-maximize(); }
+        }
+        WindowButton {
+            label: @tr("Close");
+            icon: @image-url("../icons/close.svg");
+            activate => { root.close-window(); }
+        }
+    }
+}

@@ -1,0 +1,99 @@
+import { SpinBox } from "std-widgets.slint";
+import { Card, Setting, Toggle, Help, Section, Line, State, Action } from "../components/common.slint";
+import { Segments } from "general.slint";
+
+// This diagram demonstrates layout only. The live practice area remains
+// independent of the host panel and uses real candidates.
+component CandidateExample inherits Rectangle {
+    private property <[string]> words: ["你", "尼", "拟", "泥", "逆", "腻", "妮", "倪", "匿"];
+    private property <length> step: min(84px, (root.width - 36px) / max(3, State.count));
+    height: State.vertical ? max(174px, 60px + 29px * State.count) : 126px;
+    background: State.dark ? #212c3b : #f5f7fa;
+    border-radius: 13px;
+    Text {
+        x: 20px; y: 14px; height: 24px;
+        text: State.layout == 0 ? @tr("System layout · example")
+            : @tr("Candidate preview");
+        font-weight: 600; color: State.muted;
+    }
+    if State.vertical: VerticalLayout {
+        x: 20px; width: max(120px, parent.width / 2 - 116px);
+        alignment: center; spacing: 7px;
+        Text { text: "ni"; font-size: 24px; color: State.ink; }
+        Help { text: @tr("Number keys select a candidate."); }
+    }
+    Rectangle {
+        x: State.vertical ? (parent.width - self.width) / 2 : 18px;
+        y: State.vertical ? 15px : 50px;
+        width: State.vertical ? 146px : parent.width - 36px;
+        height: State.vertical ? State.count * 29px + 30px : 56px;
+        background: State.surface; border-color: State.line; border-width: 1px; border-radius: 10px;
+        if State.vertical: Text {
+            text: "ni"; x: 15px; y: 4px; height: 20px; color: State.muted;
+        }
+        for word[i] in root.words: Rectangle {
+            visible: i < State.count;
+            x: State.vertical ? 6px : (parent.width - State.count * root.step)/2 + i * root.step + 3px;
+            y: State.vertical ? 25px + i * 29px : 9px;
+            width: State.vertical ? parent.width - 12px : root.step - 6px;
+            height: State.vertical ? 27px : 38px;
+            background: i == 0 ? State.primary : transparent; border-radius: 6px;
+            Text {
+                text: (i + 1) + "   " + word;
+                x: State.vertical ? 10px : 0px; width: parent.width - self.x;
+                horizontal-alignment: State.vertical ? left : center;
+                vertical-alignment: center;
+                color: i == 0 ? State.on-primary : State.ink;
+                font-size: 15px;
+            }
+        }
+    }
+}
+
+export component CandidatePage inherits VerticalLayout {
+    private property <bool> advanced;
+    spacing: 15px;
+    Card {
+        Setting {
+            label: @tr("Candidates per page");
+            SpinBox { width: 120px; minimum: 3; maximum: 9; value <=> State.count; accessible-label: parent.label; }
+        }
+        Line {}
+        Setting {
+            label: @tr("Layout");
+            Segments {
+                first: @tr("Horizontal");
+                second: @tr("Vertical");
+                allow-system: true; choice <=> State.layout;
+            }
+        }
+        CandidateExample {}
+        Help { text: @tr("GNOME controls the actual position, font and scaling. Some panels override the layout."); }
+    }
+    Card {
+        Toggle { label: @tr("Show annotations"); checked <=> State.annotations;
+            caption: @tr("Label corrections, completions and fuzzy matches."); }
+        Line {}
+        Toggle { label: @tr("Suggest completions"); checked <=> State.completion;
+            caption: @tr("Completions are inserted only when selected."); }
+    }
+    Action {
+        height: 40px; label: @tr("Advanced");
+        accessible-expanded: root.advanced; activate => { root.advanced = !root.advanced; }
+        Text {
+            x: 18px; text: parent.label; color: State.ink; vertical-alignment: center; accessible-role: none;
+        }
+        Image {
+            x: parent.width - 44px; source: @image-url("../icons/down.svg");
+            width: 24px; height: 24px; colorize: State.muted;
+            transform-rotation: root.advanced ? 180deg : 0deg;
+        }
+    }
+    if root.advanced: Card {
+        Toggle {
+            label: @tr("Smart ranking · Experimental");
+            checked <=> State.rerank;
+            caption: @tr("Reorder candidates using a neural model on this device. Falls back to standard ranking if unavailable or late.");
+        }
+    }
+}

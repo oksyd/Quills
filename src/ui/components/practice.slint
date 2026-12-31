@@ -1,0 +1,256 @@
+import { Keyboard } from "keyboard.slint";
+import { State, Action } from "common.slint";
+
+component Choices inherits Rectangle {
+    callback choose(int);
+    // Keep the original page numbers, including when a 6–9 item page wraps.
+    private property <bool> wrap-page: State.choices.length > 5;
+    private property <int> columns: wrap-page ? ceil(State.choices.length / 2) : max(1, State.choices.length);
+    private property <bool> show-hint: !wrap-page && selected-label.preferred-width <= 60px;
+    private property <length> label-size: wrap-page ? 16px : 19px;
+    private property <length> inset: show-hint ? 38px : 26px;
+    private property <length> available: self.width - (show-hint ? 132px : 0px);
+    private property <length> slot: min(show-hint ? 124px : 190px, available / columns);
+    private property <length> extra: min(available * 0.32,
+        max(0px, selected-label.preferred-width + inset + 16px - slot));
+    private property <length> cell: min(slot, (available - extra) / columns);
+
+    selected-label := Text {
+        visible: false;
+        text: State.choices[State.chosen];
+        font-size: root.label-size;
+        accessible-role: none;
+    }
+    for word[i] in State.choices: Action {
+        private property <bool> selected: i == State.chosen;
+        private property <int> column: mod(i, root.columns);
+        private property <bool> active-row: (i < root.columns) == (State.chosen < root.columns);
+        private property <length> step: active-row ? root.cell : root.slot;
+        x: column * step + (active-row && i > State.chosen ? root.extra : 0px);
+        y: i < root.columns ? 0px : 36px;
+        width: min(step + (selected ? root.extra : 0px) - 4px,
+            max(94px, choice.preferred-width + root.inset + 16px));
+        height: root.wrap-page ? 32px : 40px;
+        label: (i + 1) + " " + word;
+        background: selected ? (State.dark ? #cad9ef : #263549)
+            : self.hovered ? (State.dark ? #344153 : #e6ecf4) : transparent;
+        activate => { root.choose(i); }
+
+        Text {
+            x: 0px; width: root.inset;
+            height: 100%;
+            text: i + 1;
+            font-size: 14px;
+            color: parent.selected ? (State.dark ? #435368 : #d7dfeb) : State.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        choice := Text {
+            x: root.inset;
+            width: parent.width - self.x - 6px;
+            height: 100%;
+            text: word;
+            font-size: root.label-size;
+            color: parent.selected ? (State.dark ? #152130 : white) : State.ink;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if choice.preferred-width > choice.width: Tooltip { text: @markdown("\{word}"); }
+    }
+    if root.show-hint: HorizontalLayout {
+        cross-axis-alignment: center;
+        x: parent.width - self.width;
+        width: self.preferred-width;
+        height: 40px;
+        spacing: 12px;
+        Rectangle {
+            width: State.en ? 60px : 46px;
+            height: 25px;
+            border-width: 1px;
+            border-radius: 6px;
+            border-color: State.dark ? #506076 : #cfd6df;
+            background: State.surface;
+            Text {
+                text: @tr("Space");
+                font-size: 14px;
+                color: State.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: @tr("Select");
+            font-size: 14px;
+            color: State.muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Practice inherits Rectangle {
+    private property <string> switch-key: Keyboard.bindings(State.shortcuts)[0];
+    private property <bool> empty: State.practice == "" && State.composed == "";
+    private property <length> inset: 25px;
+    private property <string> hint: !State.active ? @tr("Pinyin conversion is off") :
+        (State.practice-english ? @tr("English mode · type to practice") :
+        State.scheme != 0 ? @tr("Try your double Pinyin layout") :
+        @tr("Type xinjiapo, then press Space"));
+
+    height: 188px;
+    border-radius: 17px;
+    border-width: 1px;
+    border-color: State.dark ? #394759 : #e4e9ef;
+    background: State.dark ? @linear-gradient(115deg, #222e3d, #1d2836)
+        : @linear-gradient(115deg, #f8fafd, #f3f6fa);
+
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        x: root.inset; y: 14px; height: 30px;
+        width: parent.width - 2 * root.inset;
+        spacing: 11px;
+        Text {
+            text: @tr("Practice");
+            font-size: 15px;
+            font-weight: 600;
+            color: State.dark ? State.ink : #4e5b6d;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Image {
+            width: 21px;
+            source: @image-url("../icons/shield.svg");
+            colorize: State.muted;
+            image-fit: contain;
+        }
+        Text {
+            text: @tr("Learning is off here");
+            font-size: 14px;
+            color: State.muted;
+            vertical-alignment: center;
+        }
+    }
+
+    entry := Rectangle {
+        x: root.inset; y: 50px; height: 60px;
+        width: parent.width - 2 * root.inset - (root.empty ? 0px : 40px);
+        clip: true;
+        forward-focus: input;
+        accessible-role: text-input;
+        accessible-label: @tr("Pinyin practice");
+        accessible-value: State.practice + State.composed;
+        accessible-placeholder-text: root.hint;
+
+        // Scroll both runs as a single line. Keep some text to the right of
+        // the caret visible when editing in the middle of a long preedit.
+        private property <length> committed-width: State.practice == "" ? 0px : committed.preferred-width;
+        private property <length> caret: committed-width + (State.preedit-prefix == "" ? 0px : prefix.preferred-width);
+        private property <length> tail: State.composed == "" ? 0px
+            : preedit.preferred-width - (caret - committed-width);
+        private property <length> offset: min(0px, self.width - self.caret - min(90px, self.tail) - 6px);
+
+        input := FocusScope {
+            key-pressed(e) => {
+                if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+                State.press(e.text, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0)
+                    + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0), false);
+                return accept;
+            }
+            key-released(e) => {
+                if e.text == Key.Shift || e.text == Key.ShiftR {
+                    State.press(e.text,0,true);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        if root.empty: Text {
+            x: input.has-focus ? 9px : 0px;
+            text: root.hint;
+            color: State.muted;
+            font-size: 24px;
+            height: 100%;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        committed := Text {
+            x: entry.offset;
+            text: State.practice;
+            color: State.ink;
+            font-size: 34px;
+            height: 100%;
+            vertical-alignment: center;
+        }
+        preedit := Text {
+            x: committed.x + entry.committed-width;
+            text: State.composed;
+            color: State.dark ? #bcd4f5 : #354f73;
+            font-size: 32px;
+            height: 100%;
+            vertical-alignment: center;
+        }
+        prefix := Text {
+            visible: false;
+            text: State.preedit-prefix;
+            font-size: preedit.font-size;
+            accessible-role: none;
+        }
+        if State.composed != "": Rectangle {
+            x: preedit.x;
+            y: 53px;
+            height: 2px;
+            width: preedit.preferred-width;
+            background: State.dark ? #87a9d0 : #6681a2;
+        }
+        if input.has-focus: Rectangle {
+            x: entry.offset + entry.caret + (State.preedit-prefix == State.composed && !root.empty ? 3px : 0px);
+            width: 2px;
+            height: 36px;
+            background: State.dark ? #afc8ee : #496e9e;
+        }
+        TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
+    }
+    if !root.empty: Action {
+        x: parent.width - root.inset - 29px;
+        y: 62px;
+        width: 36px;
+        height: 36px;
+        background: transparent;
+        label: @tr("Clear");
+        activate => { input.focus(); State.action("clear-practice"); }
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: State.dark ? (parent.hovered ? #526174 : #384659)
+                : (parent.hovered ? #cbd4df : #dfe4eb);
+            Image {
+                source: @image-url("../icons/close.svg");
+                width: 18px;
+                height: 18px;
+                colorize: State.muted;
+                accessible-role: none;
+            }
+        }
+    }
+
+    if State.choices.length == 0: Text {
+        x: root.inset; y: 124px; height: 40px;
+        text: !State.active ? @tr("Turn on Pinyin conversion below to see candidates.") :
+                State.practice-english ? (root.switch-key == "" ?
+                    @tr("Set Chinese as the default below.") :
+                    @tr("Press {} to switch to Chinese.", root.switch-key)) :
+                @tr("Use arrow keys to navigate and number keys to select.");
+        color: State.muted;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    if State.choices.length > 0: Choices {
+        x: root.inset;
+        y: State.choices.length > 5 ? 110px : 124px;
+        height: State.choices.length > 5 ? 68px : 40px;
+        width: parent.width - 2 * root.inset;
+        choose(index) => { input.focus(); State.choose(index); }
+    }
+}

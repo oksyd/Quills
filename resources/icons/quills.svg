@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="-2 0 46 46">
+  <defs>
+    <linearGradient id="quill" gradientUnits="userSpaceOnUse" x1="39" y1="1" x2="4" y2="43">
+      <stop stop-color="#bac6d4"/>
+      <stop offset=".3" stop-color="#9caabd"/>
+      <stop offset=".64" stop-color="#64748a"/>
+      <stop offset="1" stop-color="#2e3b4f"/>
+    </linearGradient>
+    <linearGradient id="vane" gradientUnits="userSpaceOnUse" x1="36" y1="0" x2="19" y2="34">
+      <stop stop-color="#8190a5"/>
+      <stop offset=".43" stop-color="#bcc7d4"/>
+      <stop offset=".76" stop-color="#8899ae"/>
+      <stop offset="1" stop-color="#536278"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#quill)" fill-rule="evenodd" d="M.54 45.75C1.57 41.24 1.38 38.76 4.36 35.85C8.47 31.86 9.03 30.02 9.48 25.26C9.87 21.13 10.92 17.31 13.74 13.85Q12.94 17.47 13.75 21.41C14.87 10.81 20.8 3.09 42.2 .3C28.94 7.82 18.69 20.03 10.39 33.85C7.13 39.28 5.94 38.13 1.15 45.97Z M2.11 43.5Q3.04 40.81 3.36 38.93C3.73 36.76 6.42 38.08 5.03 39.56Q3.52 41.17 2.11 43.5Z"/>
+  <path fill="url(#vane)" d="M13.92 30.06Q26.88 13.6 42.2 .3C40.2 12.86 36.21 16.24 24.21 21.32Q30.05 21.16 34.3 19.12C29.81 26.23 21.31 26.4 13.92 30.06Z"/>
+</svg>

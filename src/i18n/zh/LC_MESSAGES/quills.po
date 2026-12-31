@@ -1,0 +1,1242 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Quills\n"
+"Language: zh\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgctxt "AboutPage"
+msgid "Add and select Quills in Settings → Keyboard → Input Sources. Sign in again if it is missing."
+msgstr "在系统设置 → 键盘 → 输入源中添加并切换到银翎。如未找到，请重新登录。"
+
+msgctxt "AboutPage"
+msgid "Automatic updates"
+msgstr "自动更新"
+
+msgctxt "AboutPage"
+msgid "Install the Quills DEB to use updates. Previews stay offline."
+msgstr "安装银翎 DEB 后可使用更新功能。免安装预览不会联网检查更新。"
+
+msgctxt "AboutPage"
+msgid "Check for updates"
+msgstr "检查更新"
+
+msgctxt "AboutPage"
+msgid "Choose file"
+msgstr "选择文件"
+
+msgctxt "AboutPage"
+msgid "Data sources and licenses"
+msgstr "数据来源与许可"
+
+msgctxt "AboutPage"
+msgid "Diagnostic report"
+msgstr "诊断报告"
+
+msgctxt "AboutPage"
+msgid "Diagnostics"
+msgstr "查看诊断"
+
+msgctxt "AboutPage"
+msgid "Export"
+msgstr "导出诊断"
+
+msgctxt "AboutPage"
+msgid "Hide credits"
+msgstr "收起许可信息"
+
+msgctxt "AboutPage"
+msgid "Hide diagnostics"
+msgstr "收起诊断"
+
+msgctxt "AboutPage"
+msgid "Input source"
+msgstr "系统输入源"
+
+msgctxt "AboutPage"
+msgid "Install {}"
+msgstr "升级到 {}"
+
+msgctxt "AboutPage"
+msgid "Offline Chinese input for GNOME and IBus."
+msgstr "面向 GNOME 与 IBus 的离线中文输入法。"
+
+msgctxt "AboutPage"
+msgid "Refresh"
+msgstr "重新检查"
+
+msgctxt "AboutPage"
+msgid "Check GitHub Releases daily and download stable updates. You confirm installation."
+msgstr "每天检查 GitHub Releases 并下载正式版更新，安装前由你确认。"
+
+msgctxt "AboutPage"
+msgid "Report destination"
+msgstr "诊断报告保存位置"
+
+msgctxt "AppsPage"
+msgid " · No learning"
+msgstr " · 不学习"
+
+msgctxt "AppsPage"
+msgid "Add application"
+msgstr "添加应用"
+
+msgctxt "AppsPage"
+msgid "App ID, e.g. org.gnome.Terminal"
+msgstr "应用标识，如 org.gnome.Terminal"
+
+msgctxt "AppsPage"
+msgid "Application rules"
+msgstr "应用规则"
+
+msgctxt "AppsPage"
+msgid "Back"
+msgstr "返回"
+
+msgctxt "AppsPage"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "AppsPage"
+msgid "Chinese"
+msgstr "默认中文"
+
+msgctxt "AppsPage"
+msgid "Continue"
+msgstr "继续"
+
+msgctxt "AppsPage"
+msgid "English"
+msgstr "默认英文"
+
+msgctxt "AppsPage"
+msgid "English for coding"
+msgstr "编程时自动切换英文"
+
+msgctxt "AppsPage"
+msgid "Enter ID"
+msgstr "手动输入标识"
+
+msgctxt "AppsPage"
+msgid "No matching application. Try entering its ID."
+msgstr "没有找到匹配的应用，可手动输入应用标识。"
+
+msgctxt "AppsPage"
+msgid "Only matching IDs from the host apply. If the launcher ID differs, enter the reported ID manually."
+msgstr "规则只匹配系统上报的应用标识。若它与启动器标识不同，请手动输入。不读取窗口标题。"
+
+msgctxt "AppsPage"
+msgid "Pass through"
+msgstr "完全透传"
+
+msgctxt "AppsPage"
+msgid "Remember mode per application"
+msgstr "按应用记忆中英文状态"
+
+msgctxt "AppsPage"
+msgid "Rules take priority over remembered mode, coding defaults and global defaults. Sensitive fields stay protected."
+msgstr "敏感输入框始终受保护。初始状态依次采用应用规则、上次记忆、编程预设和全局默认。"
+
+msgctxt "AppsPage"
+msgid "Search installed applications"
+msgstr "搜索已安装的应用"
+
+msgctxt "AppsPage"
+msgid "Searching…"
+msgstr "正在查找应用…"
+
+msgctxt "AppsPage"
+msgid "Use English for known terminals and IDEs, Chinese for browsers and chat apps."
+msgstr "在已识别的终端和开发工具中默认英文，浏览器和聊天应用中默认中文。"
+
+msgctxt "AppsPage"
+msgid "Use defaults"
+msgstr "跟随默认"
+
+msgctxt "CandidateExample"
+msgid "Candidate preview"
+msgstr "排列预览"
+
+msgctxt "CandidateExample"
+msgid "Number keys select a candidate."
+msgstr "按数字键选词"
+
+msgctxt "CandidateExample"
+msgid "System layout · example"
+msgstr "跟随系统 · 示例"
+
+msgctxt "CandidatePage"
+msgid "Advanced"
+msgstr "高级设置"
+
+msgctxt "CandidatePage"
+msgid "Candidates per page"
+msgstr "每页候选数"
+
+msgctxt "CandidatePage"
+msgid "Completions are inserted only when selected."
+msgstr "补全内容需要明确选中才会上屏。"
+
+msgctxt "CandidatePage"
+msgid "GNOME controls the actual position, font and scaling. Some panels override the layout."
+msgstr "实际候选窗的位置、字体与缩放由 GNOME 控制，部分面板会使用自己的排列方式。"
+
+msgctxt "CandidatePage"
+msgid "Horizontal"
+msgstr "横排"
+
+msgctxt "CandidatePage"
+msgid "Label corrections, completions and fuzzy matches."
+msgstr "标注纠错、补全和模糊音等候选来源。"
+
+msgctxt "CandidatePage"
+msgid "Layout"
+msgstr "候选排列"
+
+msgctxt "CandidatePage"
+msgid "Reorder candidates using a neural model on this device. Falls back to standard ranking if unavailable or late."
+msgstr "在本机用神经网络调整候选顺序。模型不可用或响应过慢时，沿用基础排序。"
+
+msgctxt "CandidatePage"
+msgid "Show annotations"
+msgstr "显示候选注释"
+
+msgctxt "CandidatePage"
+msgid "Smart ranking · Experimental"
+msgstr "智能候选排序 · 实验性"
+
+msgctxt "CandidatePage"
+msgid "Suggest completions"
+msgstr "输入补全"
+
+msgctxt "CandidatePage"
+msgid "Vertical"
+msgstr "竖排"
+
+msgctxt "Choices"
+msgid "Select"
+msgstr "确认"
+
+msgctxt "Choices"
+msgid "Space"
+msgstr "空格"
+
+msgctxt "CredentialsForm"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "CredentialsForm"
+msgid "Save to keyring"
+msgstr "保存到密钥环"
+
+msgctxt "CredentialsForm"
+msgid "Saving…"
+msgstr "正在保存…"
+
+msgctxt "CredentialsForm"
+msgid "Separate passphrase, at least 12 characters"
+msgstr "独立加密口令，至少 12 个字符"
+
+msgctxt "CredentialsForm"
+msgid "Use the same passphrase on every device. Saving stores the credentials in your keyring. Enable sync and select Sync now to test the connection."
+msgstr "所有设备使用相同的加密口令。保存时仅写入系统密钥环，开启同步后可用「立即同步」验证连接。"
+
+msgctxt "CredentialsForm"
+msgid "Username"
+msgstr "用户名"
+
+msgctxt "CredentialsForm"
+msgid "WebDAV file URL"
+msgstr "WebDAV 文件地址"
+
+msgctxt "CredentialsForm"
+msgid "WebDAV password"
+msgstr "WebDAV 密码"
+
+msgctxt "CustomLayout"
+msgid "Apply"
+msgstr "应用键位"
+
+msgctxt "CustomLayout"
+msgid "Current  {}"
+msgstr "当前键位  {}"
+
+msgctxt "CustomLayout"
+msgid "Custom layouts start with Xiaohe. Enter a syllable and two keys to change it."
+msgstr "自定义方案以小鹤双拼为基础。输入完整音节和两个按键即可修改。"
+
+msgctxt "CustomLayout"
+msgid "Enter a valid syllable and two letters. The second key may also be a semicolon."
+msgstr "请填写有效音节和两个英文字母，第二键也可以是英文分号。"
+
+msgctxt "CustomLayout"
+msgid "New key pair"
+msgstr "新键位"
+
+msgctxt "CustomLayout"
+msgid "Pinyin syllable"
+msgstr "拼音音节"
+
+msgctxt "CustomLayout"
+msgid "Restore {}"
+msgstr "恢复 {}"
+
+msgctxt "CustomLayout"
+msgid "Swap"
+msgstr "交换键位"
+
+msgctxt "CustomLayout"
+msgid "Syllable, e.g. hao"
+msgstr "音节，如 hao"
+
+msgctxt "CustomLayout"
+msgid "Two keys"
+msgstr "新键位"
+
+msgctxt "CustomLayout"
+msgid "{} already uses this key pair. Swapping will move it to {}."
+msgstr "这个键位已用于 {}，交换后该音节将改用 {}。"
+
+msgctxt "DataTools"
+msgid "All personal data"
+msgstr "全部个人数据"
+
+msgctxt "DataTools"
+msgid "Back up"
+msgstr "备份"
+
+msgctxt "DataTools"
+msgid "Back up, restore or clear selected data."
+msgstr "备份、恢复或清空指定范围的数据。"
+
+msgctxt "DataTools"
+msgid "Backup file"
+msgstr "备份文件"
+
+msgctxt "DataTools"
+msgid "Backup scope"
+msgstr "备份范围"
+
+msgctxt "DataTools"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "DataTools"
+msgid "Choose a new file. Backups are unencrypted. A full database backup excludes settings and credentials."
+msgstr "请选择新文件并妥善保管。备份未加密，完整数据库不含设置和凭据。"
+
+msgctxt "DataTools"
+msgid "Choose file…"
+msgstr "选择文件…"
+
+msgctxt "DataTools"
+msgid "Clear data"
+msgstr "清空数据"
+
+msgctxt "DataTools"
+msgid "Close"
+msgstr "收起"
+
+msgctxt "DataTools"
+msgid "Confirm deletion"
+msgstr "确认清空"
+
+msgctxt "DataTools"
+msgid "Confirm restore"
+msgstr "确认恢复"
+
+msgctxt "DataTools"
+msgid "Create backup"
+msgstr "创建备份"
+
+msgctxt "DataTools"
+msgid "Deletion scope"
+msgstr "清空范围"
+
+msgctxt "DataTools"
+msgid "Full database"
+msgstr "完整数据库"
+
+msgctxt "DataTools"
+msgid "Learning history"
+msgstr "学习记录"
+
+msgctxt "DataTools"
+msgid "Local data"
+msgstr "本机数据"
+
+msgctxt "DataTools"
+msgid "Local diagnostic log"
+msgstr "本机诊断日志"
+
+msgctxt "DataTools"
+msgid "Manage"
+msgstr "管理数据"
+
+msgctxt "DataTools"
+msgid "Preferences"
+msgstr "候选偏好"
+
+msgctxt "DataTools"
+msgid "Preview backup"
+msgstr "恢复预览"
+
+msgctxt "DataTools"
+msgid "Preview the scope saved in the backup. Restoring replaces that part of the local data."
+msgstr "请先预览备份文件。恢复后将替换备份范围内的本机数据。"
+
+msgctxt "DataTools"
+msgid "Restore"
+msgstr "恢复"
+
+msgctxt "DataTools"
+msgid "Review deletion"
+msgstr "检查清空范围"
+
+msgctxt "DataTools"
+msgid "Service events only. No input content. Two files of up to 64 KiB each."
+msgstr "只记录服务状态，不记录输入内容。最多保留两个 64 KiB 文件。"
+
+msgctxt "DataTools"
+msgid "Settings"
+msgstr "设置"
+
+msgctxt "DataTools"
+msgid "Words & phrases"
+msgstr "词条和短语"
+
+msgctxt "DictionaryPage"
+msgid "Extensions"
+msgstr "扩展词库"
+
+msgctxt "DictionaryPage"
+msgid "Import & export"
+msgstr "导入与导出"
+
+msgctxt "DictionaryPage"
+msgid "My words"
+msgstr "我的词库"
+
+msgctxt "DictionaryPage"
+msgid "Phrases"
+msgstr "快捷短语"
+
+msgctxt "DictionaryPage"
+msgid "Private mode pauses personal and extension dictionaries."
+msgstr "隐私模式已开启，输入时暂停使用个人词库和扩展词库。"
+
+msgctxt "Disclosure"
+msgid "Collapse"
+msgstr "收起"
+
+msgctxt "ExtensionList"
+msgid "Add dictionary"
+msgstr "添加词库"
+
+msgctxt "ExtensionList"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "ExtensionList"
+msgid "Choose a .qd file to add a specialized vocabulary."
+msgstr "可选择 .qd 词库文件，添加常用领域的专业词汇。"
+
+msgctxt "ExtensionList"
+msgid "Confirm installation"
+msgstr "确认安装"
+
+msgctxt "ExtensionList"
+msgid "Confirm removal"
+msgstr "确认卸载"
+
+msgctxt "ExtensionList"
+msgid "Developer dictionary"
+msgstr "开发者词库"
+
+msgctxt "ExtensionList"
+msgid "Disable"
+msgstr "停用"
+
+msgctxt "ExtensionList"
+msgid "Enable"
+msgstr "启用"
+
+msgctxt "ExtensionList"
+msgid "Install"
+msgstr "安装"
+
+msgctxt "ExtensionList"
+msgid "Install as {}"
+msgstr "安装为「{}」"
+
+msgctxt "ExtensionList"
+msgid "Install dictionary"
+msgstr "安装词库"
+
+msgctxt "ExtensionList"
+msgid "Installed dictionaries"
+msgstr "已安装的词库"
+
+msgctxt "ExtensionList"
+msgid "Installing a dictionary with the same name replaces its contents."
+msgstr "同名词库的内容会被替换。"
+
+msgctxt "ExtensionList"
+msgid "Recognize names such as Docker, GitHub and Rust."
+msgstr "优先识别 Docker、GitHub 和 Rust 等技术名称。"
+
+msgctxt "ExtensionList"
+msgid "Refresh"
+msgstr "刷新"
+
+msgctxt "ExtensionList"
+msgid "Remove"
+msgstr "卸载"
+
+msgctxt "ExtensionList"
+msgid "Update"
+msgstr "更新"
+
+msgctxt "ExtensionList"
+msgid "{n} entry"
+msgid_plural "{n} entries"
+msgstr[0] "{n} 条词语"
+
+msgctxt "Footer"
+msgid "Changes save automatically"
+msgstr "更改自动保存"
+
+msgctxt "Footer"
+msgid "Discard unsaved"
+msgstr "放弃未保存的更改"
+
+msgctxt "Footer"
+msgid "Reset page"
+msgstr "本页恢复默认"
+
+msgctxt "Footer"
+msgid "Retry"
+msgstr "重试保存"
+
+msgctxt "Footer"
+msgid "Saving…"
+msgstr "保存中…"
+
+msgctxt "GeneralPage"
+msgid "Appearance"
+msgstr "外观"
+
+msgctxt "GeneralPage"
+msgid "Chinese"
+msgstr "中文"
+
+msgctxt "GeneralPage"
+msgid "Dark"
+msgstr "深色"
+
+msgctxt "GeneralPage"
+msgid "Display language"
+msgstr "界面语言"
+
+msgctxt "GeneralPage"
+msgid "English"
+msgstr "英文"
+
+msgctxt "GeneralPage"
+msgid "Initial mode"
+msgstr "默认中英文状态"
+
+msgctxt "GeneralPage"
+msgid "Light"
+msgstr "浅色"
+
+msgctxt "GeneralPage"
+msgid "Output script"
+msgstr "简繁体"
+
+msgctxt "GeneralPage"
+msgid "Pinyin conversion"
+msgstr "拼音转换"
+
+msgctxt "GeneralPage"
+msgid "Simplified"
+msgstr "简体"
+
+msgctxt "GeneralPage"
+msgid "Traditional"
+msgstr "繁體"
+
+msgctxt "Header"
+msgid "Close"
+msgstr "关闭"
+
+msgctxt "Header"
+msgid "Maximize"
+msgstr "最大化"
+
+msgctxt "Header"
+msgid "Minimize"
+msgstr "最小化"
+
+msgctxt "Header"
+msgid "Restore"
+msgstr "还原"
+
+msgctxt "InputPage"
+msgid "Character width"
+msgstr "字符宽度"
+
+msgctxt "InputPage"
+msgid "Chinese"
+msgstr "中文标点"
+
+msgctxt "InputPage"
+msgid "Chinese / English   {}      Paging   {} / {}"
+msgstr "中英文切换   {}      候选翻页   {} / {}"
+
+msgctxt "InputPage"
+msgid "Correct typing mistakes"
+msgstr "拼音纠错"
+
+msgctxt "InputPage"
+msgid "Edit keys"
+msgstr "设置快捷键"
+
+msgctxt "InputPage"
+msgid "Edit pairs"
+msgstr "设置模糊音"
+
+msgctxt "InputPage"
+msgid "English"
+msgstr "英文标点"
+
+msgctxt "InputPage"
+msgid "Full width"
+msgstr "全角"
+
+msgctxt "InputPage"
+msgid "Fuzzy Pinyin"
+msgstr "模糊音"
+
+msgctxt "InputPage"
+msgid "Half width"
+msgstr "半角"
+
+msgctxt "InputPage"
+msgid "No pairs selected"
+msgstr "未开启"
+
+msgctxt "InputPage"
+msgid "Not set"
+msgstr "未设置"
+
+msgctxt "InputPage"
+msgid "Pinyin scheme"
+msgstr "拼音方案"
+
+msgctxt "InputPage"
+msgid "Preserve URLs, paths, versions and email addresses."
+msgstr "网址、文件路径、版本号和电邮地址保持原样。"
+
+msgctxt "InputPage"
+msgid "Punctuation"
+msgstr "默认标点"
+
+msgctxt "InputPage"
+msgid "Recognize web addresses and paths"
+msgstr "智能识别网址和路径"
+
+msgctxt "InputPage"
+msgid "Shortcuts"
+msgstr "快捷键"
+
+msgctxt "InputPage"
+msgid "Use v for ü and ' for syllable boundaries."
+msgstr "用 v 输入 ü，用单引号分隔音节。"
+
+msgctxt "InputPage"
+msgid "{n} pair selected"
+msgid_plural "{n} pairs selected"
+msgstr[0] "已开启 {n} 组"
+
+msgctxt "KeyDiagram"
+msgid "Initials above, finals below. Examples use the current layout."
+msgstr "上行标注按键与特殊声母，下行标注韵母。以下示例使用当前方案。"
+
+msgctxt "ManualPath"
+msgid "Absolute path to a .qd file"
+msgstr "填写 .qd 文件的绝对路径"
+
+msgctxt "ManualPath"
+msgid "Enter a file path"
+msgstr "手动输入文件路径"
+
+msgctxt "ManualPath"
+msgid "Use file"
+msgstr "选择此文件"
+
+msgctxt "MyEntries"
+msgid "Apply ranking"
+msgstr "应用偏好"
+
+msgctxt "MyEntries"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "MyEntries"
+msgid "Choose how the word and reading above rank for a specific input."
+msgstr "为上面的词语和读音指定候选偏好，仅对所选拼音方案和输入码生效。"
+
+msgctxt "MyEntries"
+msgid "Confirm deletion"
+msgstr "确认删除"
+
+msgctxt "MyEntries"
+msgid "Delete"
+msgstr "删除"
+
+msgctxt "MyEntries"
+msgid "Delete this entry? This will also remove it from synced devices on the next sync."
+msgstr "确定删除这条记录？若已同步，下次同步时其他设备也会删除此项。"
+
+msgctxt "MyEntries"
+msgid "Demote"
+msgstr "降低排序"
+
+msgctxt "MyEntries"
+msgid "Edit phrase"
+msgstr "编辑快捷短语"
+
+msgctxt "MyEntries"
+msgid "Edit word"
+msgstr "编辑词语"
+
+msgctxt "MyEntries"
+msgid "Find a phrase or trigger"
+msgstr "搜索快捷短语或触发码"
+
+msgctxt "MyEntries"
+msgid "Find a word or reading"
+msgstr "搜索词语或拼音"
+
+msgctxt "MyEntries"
+msgid "Hide"
+msgstr "隐藏"
+
+msgctxt "MyEntries"
+msgid "Input"
+msgstr "输入码"
+
+msgctxt "MyEntries"
+msgid "Input, e.g. zuwu"
+msgstr "输入码，例如 zuwu"
+
+msgctxt "MyEntries"
+msgid "Lower numbers appear first for the same trigger."
+msgstr "相同触发码下，数值越小越靠前。"
+
+msgctxt "MyEntries"
+msgid "Lowercase letters, e.g. addr"
+msgstr "使用小写字母，例如 dz"
+
+msgctxt "MyEntries"
+msgid "New"
+msgstr "新建"
+
+msgctxt "MyEntries"
+msgid "New phrase"
+msgstr "添加快捷短语"
+
+msgctxt "MyEntries"
+msgid "New word"
+msgstr "添加词语"
+
+msgctxt "MyEntries"
+msgid "Note"
+msgstr "备注"
+
+msgctxt "MyEntries"
+msgid "Options"
+msgstr "更多选项"
+
+msgctxt "MyEntries"
+msgid "Order"
+msgstr "显示顺序"
+
+msgctxt "MyEntries"
+msgid "Phrase"
+msgstr "展开内容"
+
+msgctxt "MyEntries"
+msgid "Pin"
+msgstr "置顶"
+
+msgctxt "MyEntries"
+msgid "Pinyin"
+msgstr "拼音"
+
+msgctxt "MyEntries"
+msgid "Preference"
+msgstr "偏好"
+
+msgctxt "MyEntries"
+msgid "Preference scheme"
+msgstr "偏好对应的拼音方案"
+
+msgctxt "MyEntries"
+msgid "Ranking"
+msgstr "候选偏好"
+
+msgctxt "MyEntries"
+msgid "Reset"
+msgstr "恢复默认"
+
+msgctxt "MyEntries"
+msgid "Save phrase"
+msgstr "保存短语"
+
+msgctxt "MyEntries"
+msgid "Save word"
+msgstr "保存词条"
+
+msgctxt "MyEntries"
+msgid "Search"
+msgstr "搜索"
+
+msgctxt "MyEntries"
+msgid "Showing up to 100 per type. Narrow the search to find more."
+msgstr "每类最多显示 100 项，输入关键词可缩小范围。"
+
+msgctxt "MyEntries"
+msgid "Text to insert when you choose this phrase"
+msgstr "输入选中该短语时要插入的文字"
+
+msgctxt "MyEntries"
+msgid "Trigger"
+msgstr "触发码"
+
+msgctxt "MyEntries"
+msgid "Weight"
+msgstr "权重"
+
+msgctxt "MyEntries"
+msgid "Word"
+msgstr "词语"
+
+msgctxt "MyEntries"
+msgid "e.g. 组屋"
+msgstr "例如 组屋"
+
+msgctxt "Phrases"
+msgid "Browse"
+msgstr "浏览短语"
+
+msgctxt "Practice"
+msgid "Clear"
+msgstr "清除"
+
+msgctxt "Practice"
+msgid "English mode · type to practice"
+msgstr "当前为英文输入，可直接试打"
+
+msgctxt "Practice"
+msgid "Learning is off here"
+msgstr "练习内容不参与学习"
+
+msgctxt "Practice"
+msgid "Pinyin conversion is off"
+msgstr "拼音转换已关闭"
+
+msgctxt "Practice"
+msgid "Pinyin practice"
+msgstr "拼音练习"
+
+msgctxt "Practice"
+msgid "Practice"
+msgstr "输入练习"
+
+msgctxt "Practice"
+msgid "Press {} to switch to Chinese."
+msgstr "按 {} 切换到中文。"
+
+msgctxt "Practice"
+msgid "Set Chinese as the default below."
+msgstr "可在下方将默认状态设为中文。"
+
+msgctxt "Practice"
+msgid "Try your double Pinyin layout"
+msgstr "用当前双拼方案试打"
+
+msgctxt "Practice"
+msgid "Turn on Pinyin conversion below to see candidates."
+msgstr "开启下方拼音转换，即可练习选词。"
+
+msgctxt "Practice"
+msgid "Type xinjiapo, then press Space"
+msgstr "输入 xinjiapo，按空格键打出“新加坡”"
+
+msgctxt "Practice"
+msgid "Use arrow keys to navigate and number keys to select."
+msgstr "方向键移动光标或高亮候选，数字键选词。"
+
+msgctxt "Preference"
+msgid "IBus connected"
+msgstr "IBus 已连接"
+
+msgctxt "Preference"
+msgid "IBus offline"
+msgstr "IBus 未连接"
+
+msgctxt "Preference"
+msgid "This switch only controls conversion. Add Quills in System Settings → Keyboard → Input Sources."
+msgstr "开关仅控制拼音转换。请在系统设置 → 键盘 → 输入源中添加并切换到银翎。"
+
+msgctxt "PrivacyPage"
+msgid "Keep up to 64 preceding characters in memory until focus changes."
+msgstr "仅在内存保留光标前最多 64 个字，失去焦点后清除。"
+
+msgctxt "PrivacyPage"
+msgid "Learn frequently used words"
+msgstr "自动学习常用词"
+
+msgctxt "PrivacyPage"
+msgid "Learn from confirmed selections. Practice never contributes."
+msgstr "只学习确认上屏的词条，练习内容不参与学习。"
+
+msgctxt "PrivacyPage"
+msgid "Off"
+msgstr "已关闭"
+
+msgctxt "PrivacyPage"
+msgid "Pause personal words, learning and context. Unmarked password fields may be undetectable."
+msgstr "暂停使用个人词库、学习和上下文。未标记的密码输入框可能无法自动识别。"
+
+msgctxt "PrivacyPage"
+msgid "Paused"
+msgstr "已暂停"
+
+msgctxt "PrivacyPage"
+msgid "Private mode"
+msgstr "隐私模式"
+
+msgctxt "PrivacyPage"
+msgid "Use preceding text for suggestions"
+msgstr "根据前文推荐候选"
+
+msgctxt "Recorder"
+msgid "Not set"
+msgstr "未设置"
+
+msgctxt "Recorder"
+msgid "Press keys…"
+msgstr "请按下快捷键…"
+
+msgctxt "RuleEditor"
+msgid "All keystrokes go to the app. Use the input menu to switch back."
+msgstr "按键会直接交给应用。需要恢复中文时，可使用输入法菜单。"
+
+msgctxt "RuleEditor"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "RuleEditor"
+msgid "Confirm removal"
+msgstr "确认移除"
+
+msgctxt "RuleEditor"
+msgid "Do not learn in this app"
+msgstr "在此应用中不学习"
+
+msgctxt "RuleEditor"
+msgid "Initial mode"
+msgstr "初始输入状态"
+
+msgctxt "RuleEditor"
+msgid "Remove rule"
+msgstr "移除规则"
+
+msgctxt "RuleEditor"
+msgid "Remove this rule and use the usual defaults?"
+msgstr "移除这条规则后，该应用将恢复默认设置。"
+
+msgctxt "RuleEditor"
+msgid "Save rule"
+msgstr "保存规则"
+
+msgctxt "Segments"
+msgid "System"
+msgstr "跟随系统"
+
+msgctxt "SettingsWindow"
+msgid "About & updates"
+msgstr "关于与更新"
+
+msgctxt "SettingsWindow"
+msgid "App preferences"
+msgstr "应用偏好"
+
+msgctxt "SettingsWindow"
+msgid "Back to General"
+msgstr "返回常规"
+
+msgctxt "SettingsWindow"
+msgid "Candidates"
+msgstr "候选"
+
+msgctxt "SettingsWindow"
+msgid "Dictionaries"
+msgstr "词库"
+
+msgctxt "SettingsWindow"
+msgid "General"
+msgstr "常规"
+
+msgctxt "SettingsWindow"
+msgid "Input"
+msgstr "输入"
+
+msgctxt "SettingsWindow"
+msgid "Privacy & sync"
+msgstr "隐私与同步"
+
+msgctxt "SettingsWindow"
+msgid "Quills · Settings"
+msgstr "银翎输入法 · 设置"
+
+msgctxt "Shortcuts"
+msgid "Already used by {}."
+msgstr "此快捷键已用于「{}」。"
+
+msgctxt "Shortcuts"
+msgid "Chinese / English"
+msgstr "中英文切换"
+
+msgctxt "Shortcuts"
+msgid "Chinese / English punctuation"
+msgstr "中英文标点切换"
+
+msgctxt "Shortcuts"
+msgid "Clear"
+msgstr "清除"
+
+msgctxt "Shortcuts"
+msgid "Half / Full width"
+msgstr "全半角切换"
+
+msgctxt "Shortcuts"
+msgid "Next page"
+msgstr "候选下一页"
+
+msgctxt "Shortcuts"
+msgid "Previous page"
+msgstr "候选上一页"
+
+msgctxt "Shortcuts"
+msgid "Private mode"
+msgstr "隐私模式"
+
+msgctxt "Shortcuts"
+msgid "Reset"
+msgstr "恢复默认"
+
+msgctxt "Shortcuts"
+msgid "Select a binding and press the keys. Esc cancels. Page shortcuts work only while composing."
+msgstr "点击键位后按下快捷键，Esc 取消。翻页键仅在组字时生效。"
+
+msgctxt "Shortcuts"
+msgid "Simplified / Traditional"
+msgstr "简繁切换"
+
+msgctxt "Shortcuts"
+msgid "Use PgUp, PgDn, - = [ ] , . or a modifier combination."
+msgstr "请使用 PageUp、PageDown、- = [ ] , . 或组合键。"
+
+msgctxt "Shortcuts"
+msgid "Use Shift, Shift+Space or a shortcut with Ctrl, Alt or Super."
+msgstr "请单按 Shift、使用 Shift+空格或包含 Ctrl、Alt、Super 的组合键。"
+
+msgctxt "SpellingEditor"
+msgid "Add or update"
+msgstr "添加或更新"
+
+msgctxt "SpellingEditor"
+msgid "Confirm removal"
+msgstr "确认移除"
+
+msgctxt "SpellingEditor"
+msgid "Edit"
+msgstr "编辑"
+
+msgctxt "SpellingEditor"
+msgid "Input, e.g. k8s"
+msgstr "输入码，例如 k8s"
+
+msgctxt "SpellingEditor"
+msgid "Map a short input to a spelling, for example docker → Docker."
+msgstr "为常用名称指定大小写或完整拼写，例如 docker → Docker。"
+
+msgctxt "SpellingEditor"
+msgid "Paused. Turn on the developer dictionary in Extensions to use preferred spellings."
+msgstr "推荐拼写已暂停，请在「扩展词库」中启用开发者词库。"
+
+msgctxt "SpellingEditor"
+msgid "Preferred spelling"
+msgstr "推荐拼写内容"
+
+msgctxt "SpellingEditor"
+msgid "Preferred spellings"
+msgstr "推荐拼写"
+
+msgctxt "SpellingEditor"
+msgid "Remove"
+msgstr "移除"
+
+msgctxt "SpellingEditor"
+msgid "Spelling input"
+msgstr "推荐拼写输入码"
+
+msgctxt "State"
+msgid "Custom"
+msgstr "自定义双拼"
+
+msgctxt "State"
+msgid "Full Pinyin"
+msgstr "全拼"
+
+msgctxt "State"
+msgid "Microsoft"
+msgstr "微软双拼"
+
+msgctxt "State"
+msgid "Xiaohe"
+msgstr "小鹤双拼"
+
+msgctxt "State"
+msgid "Ziranma"
+msgstr "自然码双拼"
+
+msgctxt "SyncTools"
+msgid "Check conflicts"
+msgstr "查看冲突"
+
+msgctxt "SyncTools"
+msgid "Close"
+msgstr "收起"
+
+msgctxt "SyncTools"
+msgid "Configure WebDAV"
+msgstr "配置 WebDAV"
+
+msgctxt "SyncTools"
+msgid "Confirm local"
+msgstr "确认保留本机"
+
+msgctxt "SyncTools"
+msgid "Confirm remote"
+msgstr "确认采用远端"
+
+msgctxt "SyncTools"
+msgid "Enable sync"
+msgstr "启用同步"
+
+msgctxt "SyncTools"
+msgid "Encrypted WebDAV sync for words and phrases. Learning history and app rules stay on this device."
+msgstr "通过 WebDAV 加密同步词条和短语。学习记录和应用规则仅留在本机。"
+
+msgctxt "SyncTools"
+msgid "Include candidate preferences"
+msgstr "同步候选偏好"
+
+msgctxt "SyncTools"
+msgid "Keep local"
+msgstr "保留本机"
+
+msgctxt "SyncTools"
+msgid "Local · {}"
+msgstr "本机 · {}"
+
+msgctxt "SyncTools"
+msgid "Manage"
+msgstr "管理同步"
+
+msgctxt "SyncTools"
+msgid "Remote · {}"
+msgstr "远端 · {}"
+
+msgctxt "SyncTools"
+msgid "Saved locally. Turn on sync to connect."
+msgstr "已保存在本机。开启同步后才会连接。"
+
+msgctxt "SyncTools"
+msgid "Set up"
+msgstr "设置同步"
+
+msgctxt "SyncTools"
+msgid "Sync across devices"
+msgstr "跨设备同步"
+
+msgctxt "SyncTools"
+msgid "Sync now"
+msgstr "立即同步"
+
+msgctxt "SyncTools"
+msgid "Sync runs every 15 minutes. Disable sync before changing the connection."
+msgstr "每 15 分钟自动同步。更改连接前请先关闭同步。"
+
+msgctxt "SyncTools"
+msgid "Use remote"
+msgstr "采用远端"
+
+msgctxt "Transfer"
+msgid "Choose file…"
+msgstr "选择文件"
+
+msgctxt "Transfer"
+msgid "Confirm import"
+msgstr "确认导入"
+
+msgctxt "Transfer"
+msgid "Create a plain text TSV with personal words only. Choose a new filename."
+msgstr "仅导出个人词语。请使用新文件名，导出的 TSV 以明文保存。"
+
+msgctxt "Transfer"
+msgid "Export"
+msgstr "导出词语"
+
+msgctxt "Transfer"
+msgid "Export words"
+msgstr "导出词语"
+
+msgctxt "Transfer"
+msgid "Import"
+msgstr "导入词语"
+
+msgctxt "Transfer"
+msgid "New file"
+msgstr "导出到新文件"
+
+msgctxt "Transfer"
+msgid "Overwrite conflicting words"
+msgstr "覆盖冲突的词条"
+
+msgctxt "Transfer"
+msgid "Personal word list"
+msgstr "待导入的个人词库"
+
+msgctxt "Transfer"
+msgid "Preview"
+msgstr "预览导入"
+
+msgctxt "Transfer"
+msgid "Save as…"
+msgstr "选择保存位置"
+
+msgctxt "Transfer"
+msgid "Use UTF-8 TSV with word, reading, weight and note. Preview changes before importing."
+msgstr "支持 UTF-8 编码的 TSV，按词语、拼音、权重、备注分列。先预览，再确认导入。"
+
+msgctxt "Words"
+msgid "Browse"
+msgstr "浏览词库"

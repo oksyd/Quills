@@ -1,0 +1,10 @@
+export global Keyboard {
+    pure callback bindings(string) -> [string];
+    callback assign(int, string, int) -> int;
+    pure callback keycaps(int) -> [string];
+    pure callback overrides(string) -> [string];
+    pure callback lookup(string, string) -> string;
+    pure callback owner(string, string) -> string;
+    callback remap(string, string, bool) -> bool;
+}
+

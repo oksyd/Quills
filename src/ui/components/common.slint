@@ -1,0 +1,265 @@
+import { Palette } from "std-widgets.slint";
+
+export struct EntryRow {
+    label: string, key: string, word: string, reading: string,
+    weight: string, note: string, input: string, preference: int, scheme: int,
+}
+
+export struct AppRow { id: string, mode: int, no-learn: bool }
+export struct ConflictRow { id: string, local: string, remote: string }
+export struct DomainRow { name: string, size: int, active: bool }
+
+export global State {
+    in-out property <int> page;
+    in-out property <bool> en;
+    // 0 follows the compositor. Theme changes never rewrite user preferences.
+    in-out property <int> appearance;
+    in-out property <bool> system-dark;
+    out property <bool> dark: appearance == 0 ? system-dark : appearance == 2;
+    in-out property <bool> save-failed;
+    in-out property <string> save-error;
+    in-out property <bool> closing;
+    in-out property <bool> practice-english;
+    in-out property <bool> browsing;
+    in-out property <bool> update-supported;
+    in-out property <bool> update-enabled;
+    in-out property <bool> update-busy;
+    in-out property <bool> update-available;
+    in-out property <string> update-status;
+    in-out property <string> update-version;
+    in-out property <bool> saving;
+    in-out property <bool> connected;
+    in-out property <string> status;
+    in-out property <string> notice;
+    in-out property <string> diagnostic;
+    in-out property <string> version;
+    in-out property <string> confirm;
+    in-out property <bool> active;
+    in-out property <bool> english;
+    in-out property <bool> traditional;
+    in-out property <bool> punctuation;
+    in-out property <bool> full-width;
+    in-out property <int> scheme;
+    out property <[string]> schemes: [@tr("Full Pinyin"), @tr("Xiaohe"), @tr("Ziranma"), @tr("Microsoft"), @tr("Custom")];
+    in-out property <int> preference-scheme;
+    in-out property <string> keymap;
+    in-out property <string> preview;
+    in-out property <string> shortcuts;
+    in-out property <bool> correction;
+    in-out property <bool> technical;
+    in-out property <bool> fuzzy-z;
+    in-out property <bool> fuzzy-c;
+    in-out property <bool> fuzzy-s;
+    in-out property <bool> fuzzy-n;
+    in-out property <bool> fuzzy-an;
+    in-out property <bool> fuzzy-en;
+    in-out property <bool> fuzzy-in;
+    in-out property <int> count;
+    in-out property <int> layout;
+    out property <bool> vertical: layout != 1;
+    in-out property <bool> annotations;
+    in-out property <bool> completion;
+    in-out property <bool> rerank;
+    in-out property <bool> developer;
+    in-out property <[DomainRow]> domain-rows;
+    in-out property <[EntryRow]> spelling-rows;
+    in-out property <int> dictionary-tab;
+    in-out property <string> spelling-code;
+    in-out property <string> spelling-text;
+    in-out property <bool> remember;
+    in-out property <bool> presets;
+    in-out property <[AppRow]> rules;
+    in-out property <bool> learning;
+    in-out property <bool> privacy;
+    in-out property <bool> surrounding;
+    in-out property <bool> diagnostic-log;
+    in-out property <bool> sync;
+    in-out property <bool> prefs;
+    in-out property <string> url;
+    in-out property <string> file;
+    in-out property <string> domain;
+    in-out property <int> scope;
+    in-out property <bool> overwrite;
+    in-out property <string> search;
+    in-out property <[EntryRow]> results;
+    in-out property <string> conflict-id;
+    in-out property <[ConflictRow]> conflicts;
+    in-out property <string> file-preview;
+    in-out property <string> id;
+    in-out property <string> word;
+    in-out property <string> reading;
+    in-out property <string> note;
+    in-out property <string> weight: "1000";
+    in-out property <string> input;
+    in-out property <int> preference;
+    in-out property <string> app;
+    in-out property <int> mode;
+    in-out property <bool> no-learn;
+    in-out property <string> practice;
+    in-out property <string> composed;
+    in-out property <string> preedit-prefix;
+    in-out property <[string]> choices;
+    in-out property <int> chosen;
+    callback action(string);
+    callback press(string, int, bool);
+    callback choose(int);
+    out property <color> bg: dark ? #191e27 : #ffffff;
+    out property <color> surface: dark ? #222a36 : #ffffff;
+    out property <color> ink: dark ? #f1f4fa : #1a212c;
+    out property <color> muted: dark ? #b2bfd1 : #5d6878;
+    out property <color> line: dark ? #384351 : #e4e8ee;
+    out property <color> primary: dark ? #dce6f4 : #222c3b;
+    out property <color> on-primary: dark ? #18202d : #ffffff;
+    out property <color> soft: dark ? #2b3544 : #eef1f5;
+    out property <color> focus-color: dark ? #9fbbec : #496e9e;
+    out property <color> icon: dark ? #bdcadd : #566579;
+    // Editors publish only validated values. Changes in the same event are
+    // coalesced by the settings controller, including during initialization.
+    changed en => { self.action("autosave"); }
+    changed appearance => {
+        Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light;
+        self.action("autosave");
+    }
+    changed active => { self.action("autosave"); }
+    changed english => { self.action("autosave"); }
+    changed traditional => { self.action("autosave"); }
+    changed punctuation => { self.action("autosave"); }
+    changed full-width => { self.action("autosave"); }
+    changed scheme => { self.action("autosave"); }
+    changed keymap => { self.action("autosave"); }
+    changed shortcuts => { self.action("autosave"); }
+    changed correction => { self.action("autosave"); }
+    changed technical => { self.action("autosave"); }
+    changed fuzzy-z => { self.action("autosave"); }
+    changed fuzzy-c => { self.action("autosave"); }
+    changed fuzzy-s => { self.action("autosave"); }
+    changed fuzzy-n => { self.action("autosave"); }
+    changed fuzzy-an => { self.action("autosave"); }
+    changed fuzzy-en => { self.action("autosave"); }
+    changed fuzzy-in => { self.action("autosave"); }
+    changed count => { self.action("autosave"); }
+    changed layout => { self.action("autosave"); }
+    changed annotations => { self.action("autosave"); }
+    changed completion => { self.action("autosave"); }
+    changed rerank => { self.action("autosave"); }
+    changed developer => { self.action("autosave"); }
+    changed remember => { self.action("autosave"); }
+    changed presets => { self.action("autosave"); }
+    changed learning => { self.action("autosave"); }
+    changed privacy => { self.action("autosave"); }
+    changed surrounding => { self.action("autosave"); }
+    changed diagnostic-log => { self.action("autosave"); }
+    changed sync => { self.action("autosave"); }
+    changed prefs => { self.action("autosave"); }
+    changed url => { self.action("autosave"); }
+    changed dark => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
+    changed page => {
+        self.confirm = ""; self.file-preview = ""; self.file = "";
+        if self.page == 6 { self.action("update-status"); }
+    }
+    changed file => { self.confirm = ""; self.file-preview = ""; }
+    changed overwrite => { self.confirm = ""; self.file-preview = ""; }
+    changed scope => { self.confirm = ""; self.file-preview = ""; }
+}
+
+export component Section inherits Text {
+    font-size: 15px; font-weight: 650; color: State.ink;
+    vertical-alignment: center;
+    height: 26px;
+}
+
+export component Help inherits Text {
+    font-size: 13px; color: State.muted; wrap: word-wrap;
+    vertical-alignment: center;
+}
+
+export component Card inherits Rectangle {
+    border-radius: 12px; border-width: 1px; border-color: State.line;
+    background: State.surface;
+    vertical-stretch: 0;
+    VerticalLayout { padding: 19px; spacing: 12px; @children }
+}
+
+export component Line inherits Rectangle {
+    background: State.line; height: 1px;
+}
+
+export component Setting inherits HorizontalLayout {
+    cross-axis-alignment: center;
+    in property <string> label;
+    in property <string> caption;
+    spacing: 16px;
+    min-height: 34px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        horizontal-stretch: 1;
+        Text { text: root.label; color: State.ink; font-size: 15px; vertical-alignment: center; }
+        if root.caption != "": Help { text: root.caption; }
+    }
+    @children
+}
+
+// Shared pointer, keyboard and assistive-technology activation for custom controls.
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    out property <bool> hovered: hit.has-hover && enabled;
+    out property <bool> pressed: hit.pressed && enabled;
+    private property <bool> keyboard-focus;
+    callback activate;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.activate(); } }
+    border-radius: 9px;
+    border-width: keys.has-focus && keyboard-focus ? 1.5px : 0px;
+    border-color: State.focus-color;
+    background: self.pressed ? State.line : self.hovered ? State.soft : transparent;
+    opacity: enabled ? 1 : 0.55;
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            root.keyboard-focus = true;
+            if (event.text == " " || event.text == Key.Return) {
+                if !event.repeat { root.activate(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.keyboard-focus = false; keys.focus(); root.activate(); }
+    }
+}
+
+export component PowerSwitch inherits Action {
+    in-out property <bool> checked;
+    width: 45px; height: 36px;
+    accessible-role: switch;
+    accessible-checked: checked;
+    accessible-checkable: true;
+    background: transparent;
+    activate => { self.checked = !self.checked; }
+    Rectangle {
+        height: 26px; border-radius: 13px;
+        background: root.checked ? (root.hovered ? State.primary.darker(12%) : State.primary)
+            : (State.dark ? #505b6d : #c2cbd6);
+        Rectangle {
+            x: root.checked ? parent.width - self.width - 3px : 3px;
+            y: 3px; width: 20px; height: 20px; border-radius: 10px;
+            background: root.checked ? State.on-primary : white;
+            drop-shadow-blur: 3px; drop-shadow-offset-y: 1px; drop-shadow-color: #18263c24;
+            animate x { duration: 120ms; easing: ease-out; }
+        }
+    }
+}
+
+export component Toggle inherits Setting {
+    in-out property <bool> checked;
+    PowerSwitch { checked <=> root.checked; label: root.label; }
+}

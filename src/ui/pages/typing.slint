@@ -1,0 +1,332 @@
+import { CheckBox, ComboBox, LineEdit, Button, ScrollView } from "std-widgets.slint";
+import { Action, Card, Setting, Toggle, Help, Line, State } from "../components/common.slint";
+import { Segments } from "general.slint";
+
+import { Keyboard } from "../components/keyboard.slint";
+
+component Disclosure inherits Action {
+    in-out property <bool> expanded;
+    in property <string> title;
+    width: 124px; height: 34px;
+    label: root.title;
+    accessible-expanded: root.expanded;
+    activate => { root.expanded = !root.expanded; }
+    Text {
+        text: root.expanded ? @tr("Collapse") : root.title;
+        color: State.ink; vertical-alignment: center; horizontal-alignment: right;
+        x: 0px; width: parent.width - 29px;
+        accessible-role: none;
+    }
+    Image {
+        x: parent.width - 23px;
+        width: 24px; height: 24px;
+        source: @image-url("../icons/down.svg");
+        colorize: State.muted;
+        transform-rotation: root.expanded ? 180deg : 0deg;
+        accessible-role: none;
+    }
+}
+
+component KeyDiagram inherits VerticalLayout {
+    private property <[string]> labels: Keyboard.keycaps(State.scheme);
+    private property <[string]> letters: ["Q","W","E","R","T","Y","U","I","O","P",
+        "A","S","D","F","G","H","J","K","L",";","Z","X","C","V","B","N","M"];
+    spacing: 5px;
+    Rectangle {
+        private property <length> pitch: (self.width + 5px) / 10;
+        height: 166px;
+        for letter[i] in root.letters: Rectangle {
+            x: parent.pitch * (mod(i, 10) + (i >= 20 ? 1.25 : 0));
+            y: floor(i / 10) * 57px;
+            height: 52px; width: parent.pitch - 5px;
+            border-radius: 7px; background: State.soft;
+            Text {
+                y: 4px; height: 21px; horizontal-alignment: center;
+                text: letter + (i == 6 ? "   sh" :
+                    i == 7 ? "   ch" : i == 23 ? "   zh" : "");
+                color: State.ink; font-weight: 600;
+            }
+            Text {
+                y: 25px; height: 23px; horizontal-alignment: center;
+                text: root.labels[i]; font-size: 12px; color: State.muted;
+            }
+        }
+    }
+    Help {
+        text: @tr("Initials above, finals below. Examples use the current layout.");
+    }
+    Help { text: State.preview; color: State.ink; }
+}
+
+component CustomLayout inherits VerticalLayout {
+    private property <[string]> entries: Keyboard.overrides(State.keymap);
+    private property <string> previous: Keyboard.lookup(State.keymap, syllable.text);
+    private property <string> target: Keyboard.owner(State.keymap, code.text);
+    private property <bool> swap: target != "" && target != syllable.text && previous != "";
+    private property <bool> invalid;
+    spacing: 8px;
+    function change(restore: bool) {
+        if Keyboard.remap(syllable.text, restore ? "" : code.text, restore || root.swap) {
+            root.invalid = false;
+            code.text = "";
+            State.action("preview");
+        } else {
+            root.invalid = true;
+        }
+    }
+    Help {
+        text: @tr("Custom layouts start with Xiaohe. Enter a syllable and two keys to change it.");
+    }
+    HorizontalLayout {
+        spacing: 10px; cross-axis-alignment: center;
+        syllable := LineEdit {
+            placeholder-text: @tr("Syllable, e.g. hao");
+            accessible-label: @tr("Pinyin syllable");
+            edited => { root.invalid = false; }
+        }
+        Help { width: 106px; text: @tr("Current  {}", root.previous == "" ? "—" : root.previous); }
+        code := LineEdit {
+            placeholder-text: @tr("Two keys");
+            accessible-label: @tr("New key pair");
+            edited => { root.invalid = false; }
+            accepted => { if !root.swap && self.text != "" { root.change(false); } }
+        }
+        Button {
+            text: root.swap ? @tr("Swap") : @tr("Apply");
+            enabled: syllable.text != "" && code.text != "";
+            clicked => { root.change(false); }
+        }
+    }
+    if root.invalid: Help {
+        text: @tr("Enter a valid syllable and two letters. The second key may also be a semicolon.");
+    }
+    if root.swap && !root.invalid: Help {
+        text: @tr("{} already uses this key pair. Swapping will move it to {}.", root.target, root.previous);
+    }
+    if root.entries.length > 0: ScrollView {
+        height: min(132px, 42px * root.entries.length + 5px);
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            spacing: 5px; padding-right: 12px;
+            for syll in root.entries: HorizontalLayout {
+                height: 37px; spacing: 9px;
+                Button {
+                    text: syll + "   →   " + Keyboard.lookup(State.keymap, syll);
+                    clicked => { syllable.text = syll; code.text = ""; root.invalid = false; }
+                }
+                Button {
+                    text: @tr("Restore {}", syll);
+                    clicked => {
+                        syllable.text = syll;
+                        code.text = Keyboard.lookup("", syll);
+                        if !root.swap { root.change(true); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Recorder inherits Rectangle {
+    in property <string> title;
+    in property <string> binding;
+    callback capture(string, int);
+    private property <bool> recording;
+    private property <bool> shift-only;
+    accessible-role: button;
+    accessible-label: title;
+    accessible-value: value.text;
+    accessible-action-default => { root.begin(); }
+    forward-focus: keys;
+    width: 200px; height: 34px;
+    border-radius: 7px; border-width: 1px;
+    border-color: keys.has-focus ? State.focus-color : State.line;
+    background: root.recording ? State.primary : hit.has-hover ? State.soft : State.surface;
+    function begin() {
+        keys.focus();
+        root.recording = !root.recording;
+        root.shift-only = false;
+    }
+    value := Text {
+        text: root.recording ? @tr("Press keys…")
+            : (root.binding == "" ? @tr("Not set") : root.binding);
+        color: root.recording ? State.on-primary : root.binding == "" ? State.muted : State.ink;
+        vertical-alignment: center; horizontal-alignment: center;
+        accessible-role: none;
+    }
+    keys := FocusScope {
+        focus-lost(reason) => { root.recording = false; root.shift-only = false; }
+        key-pressed(e) => {
+            if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+            if e.repeat { return accept; }
+            if !root.recording {
+                if e.text == Key.Return || e.text == " " {
+                    root.begin();
+                    return accept;
+                }
+                return reject;
+            }
+            if e.text == Key.Escape {
+                root.recording = false;
+                return accept;
+            }
+            root.shift-only = (e.text == Key.Shift || e.text == Key.ShiftR)
+                && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta;
+            if e.text == Key.Shift || e.text == Key.ShiftR || e.text == Key.Control ||
+                e.text == Key.ControlR || e.text == Key.Alt || e.text == Key.AltGr ||
+                e.text == Key.Meta || e.text == Key.MetaR { return accept; }
+            root.recording = false;
+            if e.text == Key.Backspace || e.text == Key.Delete {
+                root.capture("Off", 0);
+            } else {
+                root.capture(e.text, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0)
+                    + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0));
+            }
+            return accept;
+        }
+        key-released(e) => {
+            if root.recording && root.shift-only && (e.text == Key.Shift || e.text == Key.ShiftR) {
+                root.recording = false;
+                root.capture(e.text, 0);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.begin(); } }
+}
+
+component Shortcuts inherits VerticalLayout {
+    in property <[string]> bindings;
+    private property <[string]> labels: [
+        @tr("Chinese / English"), @tr("Simplified / Traditional"), @tr("Chinese / English punctuation"),
+        @tr("Half / Full width"), @tr("Private mode"), @tr("Previous page"), @tr("Next page")
+    ];
+    private property <[string]> defaults: Keyboard.bindings("mode=Shift");
+    private property <int> failed: -1;
+    private property <int> reason;
+    spacing: 9px;
+    function assign(index: int, key: string, flags: int) {
+        root.reason = Keyboard.assign(index, key, flags);
+        root.failed = root.reason == 0 ? -1 : index;
+    }
+    Help {
+        text: @tr("Select a binding and press the keys. Esc cancels. Page shortcuts work only while composing.");
+    }
+    for name[i] in root.labels: VerticalLayout {
+        spacing: 5px;
+        HorizontalLayout {
+            spacing: 8px; cross-axis-alignment: center;
+            Text { text: name; color: State.ink; horizontal-stretch: 1; }
+            Recorder {
+                title: name; binding: root.bindings[i];
+                capture(key, flags) => { root.assign(i, key, flags); }
+            }
+            for op[j] in [@tr("Clear"), @tr("Reset")]: Action {
+                width: 34px; height: 34px;
+                label: op + " · " + name;
+                enabled: j == 0 ? root.bindings[i] != "" : root.bindings[i] != root.defaults[i];
+                activate => { root.assign(i, j == 0 ? "Off" : "Reset", 0); }
+                Image {
+                    source: j == 0 ? @image-url("../icons/close.svg") : @image-url("../icons/reset.svg");
+                    width: 20px; height: 20px;
+                    colorize: State.muted;
+                    accessible-role: none;
+                }
+                Tooltip { text: @markdown("\{op}"); }
+            }
+        }
+        if root.failed == i: Help {
+            color: State.dark ? #f0bf8a : #915410;
+            text: root.reason > 0 ?
+                @tr("Already used by {}.", root.labels[root.reason - 1])
+                : (i >= 5 ? @tr("Use PgUp, PgDn, - = [ ] , . or a modifier combination.")
+                    : @tr("Use Shift, Shift+Space or a shortcut with Ctrl, Alt or Super."));
+        }
+    }
+}
+
+export component InputPage inherits VerticalLayout {
+    private property <bool> fuzzy;
+    private property <bool> shortcuts;
+    private property <[string]> bindings: Keyboard.bindings(State.shortcuts);
+    pure function key-label(index: int) -> string {
+        return root.bindings[index] == "" ? @tr("Not set") : root.bindings[index];
+    }
+    private property <int> count: (State.fuzzy-z ? 1 : 0) + (State.fuzzy-c ? 1 : 0)
+        + (State.fuzzy-s ? 1 : 0) + (State.fuzzy-n ? 1 : 0) + (State.fuzzy-an ? 1 : 0)
+        + (State.fuzzy-en ? 1 : 0) + (State.fuzzy-in ? 1 : 0);
+    spacing: 15px;
+    Card {
+        Setting {
+            label: @tr("Pinyin scheme");
+            caption: State.scheme == 0 ? @tr("Use v for ü and ' for syllable boundaries.") : "";
+            ComboBox {
+                width: 190px; model: State.schemes;
+                current-index <=> State.scheme; accessible-label: parent.label;
+                selected(v) => { State.action("preview"); }
+            }
+        }
+        if State.scheme > 0: KeyDiagram {}
+        if State.scheme == 4: CustomLayout {}
+        if State.scheme == 0: VerticalLayout {
+            spacing: 12px;
+            Line {}
+            Toggle { label: @tr("Correct typing mistakes"); checked <=> State.correction; }
+            Line {}
+            Setting {
+                label: @tr("Fuzzy Pinyin");
+                caption: root.count == 0 ? @tr("No pairs selected")
+                    : @tr("{n} pair selected" | "{n} pairs selected" % root.count);
+                Disclosure { title: @tr("Edit pairs"); expanded <=> root.fuzzy; }
+            }
+            if root.fuzzy: VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    CheckBox { text: "z / zh"; checked <=> State.fuzzy-z; }
+                    CheckBox { text: "c / ch"; checked <=> State.fuzzy-c; }
+                    CheckBox { text: "s / sh"; checked <=> State.fuzzy-s; }
+                    CheckBox { text: "n / l"; checked <=> State.fuzzy-n; }
+                }
+                HorizontalLayout {
+                    CheckBox { text: "an / ang"; checked <=> State.fuzzy-an; }
+                    CheckBox { text: "en / eng"; checked <=> State.fuzzy-en; }
+                    CheckBox { text: "in / ing"; checked <=> State.fuzzy-in; }
+                }
+            }
+        }
+    }
+    Card {
+        Setting {
+            label: @tr("Punctuation");
+            Segments {
+                first: @tr("English");
+                second: @tr("Chinese");
+                right <=> State.punctuation;
+            }
+        }
+        Line {}
+        Setting {
+            label: @tr("Character width");
+            Segments {
+                first: @tr("Half width");
+                second: @tr("Full width");
+                right <=> State.full-width;
+            }
+        }
+        Line {}
+        Toggle {
+            label: @tr("Recognize web addresses and paths");
+            checked <=> State.technical;
+            caption: @tr("Preserve URLs, paths, versions and email addresses.");
+        }
+    }
+    Card {
+        Setting {
+            label: @tr("Shortcuts");
+            caption: @tr("Chinese / English   {}      Paging   {} / {}", root.key-label(0), root.key-label(5), root.key-label(6));
+            Disclosure { title: @tr("Edit keys"); expanded <=> root.shortcuts; }
+        }
+        if root.shortcuts: Shortcuts { bindings: root.bindings; }
+    }
+}

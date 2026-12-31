@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+# Retire the old APT timer before dpkg removes its unit file.
+timer=quills-update.timer
+if [ "$1" = upgrade ] && [ -f "/usr/lib/systemd/system/$timer" ] && command -v systemctl >/dev/null; then
+    systemctl disable --now "$timer"
+    if [ -d /run/systemd/system ]; then
+        systemctl clean --what=state "$timer"
+    fi
+fi

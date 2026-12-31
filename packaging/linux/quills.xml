@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component>
+  <name>org.freedesktop.IBus.Quills</name>
+  <description>Quills offline Pinyin</description>
+  <exec>/usr/bin/quills service</exec>
+  <version>0.1.9</version>
+  <author>Quills contributors</author>
+  <license>Apache-2.0</license>
+  <homepage>https://github.com/oksyd/Quills</homepage>
+  <textdomain>quills</textdomain>
+  <engines>
+    <engine>
+      <name>quills</name>
+      <longname>Quills</longname>
+      <description>Offline Chinese Pinyin with mixed technical text</description>
+      <language>zh_CN</language>
+      <layout>us</layout>
+      <icon>/usr/share/icons/hicolor/scalable/apps/quills.svg</icon>
+      <symbol>Q</symbol>
+      <rank>80</rank>
+      <setup>/usr/bin/quills settings</setup>
+    </engine>
+  </engines>
+</component>

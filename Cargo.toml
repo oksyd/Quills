@@ -1,0 +1,110 @@
+[package]
+name = "quills"
+version = "0.1.9"
+edition = "2024"
+rust-version = "1.101.0"
+description = "Quills - Offline Chinese Pinyin input for IBus"
+license = "Apache-2.0"
+publish = false
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/rust-toolchain.toml",
+    "/build.rs",
+    "/LICENSE",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/src/**/*.rs",
+    "/src/ui/**/*.slint",
+    "/src/ui/icons/*.svg",
+    "/src/i18n/*.zh.json",
+    "/src/i18n/zh/LC_MESSAGES/quills.po",
+    "/resources/manifest.txt",
+    "/resources/NOTICE.md",
+    "/resources/tatoeba-authors.txt",
+    "/resources/wikimedia.tsv.gz",
+    "/resources/icons/quills.svg",
+    "/resources/dictionaries/base.qd",
+    "/resources/dictionaries/developer.qd",
+    "/resources/models/zh.qlm",
+    "/resources/models/zh.qnn",
+    "/packaging/linux/control",
+    "/packaging/linux/manual.md",
+    "/packaging/linux/preinst",
+    "/packaging/linux/org.quills.Settings.desktop",
+    "/packaging/linux/quills.xml",
+    "/packaging/linux/try-settings.sh",
+    "/tests/**/*.rs",
+    "/tests/scripts/desktop_browser.py",
+    "/tests/scripts/package_cycle.sh",
+    "/tests/scripts/quality.sh",
+    "/.github/scripts/privacy.py",
+]
+
+[features]
+default = []
+tools = ["dep:flate2"]
+
+[dependencies]
+anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+crc32fast = { version = "1.5.6", default-features = false, features = ["std"] }
+directories = { version = "6.0.0", default-features = false }
+flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"], optional = true }
+memmap2 = { version = "0.9.12", default-features = false }
+parking_lot = { version = "0.12.5", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "backup", "fallible_uint"] }
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
+tempfile = { version = "3.27.0", default-features = false, features = ["getrandom"] }
+tokio = { version = "1.55.1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time", "signal", "process", "fs", "io-util"] }
+toml = { version = "1.2.3", default-features = false, features = ["serde", "parse", "display"] }
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
+uuid = { version = "1.30.0", default-features = false, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.7", default-features = false, features = ["std", "fs", "process"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc"] }
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc", "getrandom"] }
+futures-util = { version = "0.3.34", default-features = false }
+http = { version = "1.6.0", default-features = false, features = ["std"] }
+reqx = { version = "0.2.20", default-features = false, features = ["async-tls-rustls-ring"] }
+ring = { version = "0.17.14", default-features = false }
+secret-service = { version = "5.2.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
+semver = { version = "1.0.28", default-features = false, features = ["std"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg", "accessibility", "unstable-winit-030"] }
+url = { version = "2.5.9", default-features = false, features = ["std"] }
+zbus = { version = "6.11.0", default-features = false, features = ["tokio", "service", "proxy", "ibus", "p2p"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+x11rb = { version = "0.13.2", default-features = false }
+
+[build-dependencies]
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+slint-build = { version = "1.19.1", default-features = false, features = ["compat-1-18"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"
+trim-paths = "object"
+
+[package.metadata.release]
+tag-prefix = ""
+tag-name = "{{prefix}}{{version}}"
+pre-release-commit-message = "chore: release {{crate_name}} version {{version}}"
+tag-message = "chore: release {{crate_name}} version {{version}}"
+pre-release-hook = ["git", "cliff", "-o", "CHANGELOG.md", "--tag", "{{version}}"]
+pre-release-replacements = [
+    { file = "packaging/linux/control", search = '(?m)^Version: \S+$', replace = "Version: {{version}}", exactly = 1 },
+    { file = "packaging/linux/quills.xml", search = '<version>[^<]+</version>', replace = "<version>{{version}}</version>", exactly = 1 },
+    { file = "resources/manifest.txt", search = '\Aquills \S+', replace = "quills {{version}}", exactly = 1 },
+]

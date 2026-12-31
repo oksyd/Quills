@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Quills Settings
+Name[zh]=银翎输入法设置
+Comment=Configure Quills Pinyin, personal dictionaries and privacy
+Comment[zh]=管理银翎输入法、词库与隐私
+Exec=/usr/bin/quills settings
+Icon=quills
+StartupWMClass=org.quills.Settings
+Categories=Settings;

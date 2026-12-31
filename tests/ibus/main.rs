@@ -1,0 +1,885 @@
+//! Run explicitly on a machine with ibus-daemon and dbus-daemon installed.
+//! Every socket, component XML and persistent path belongs to this test.
+#![cfg(target_os = "linux")]
+
+mod accessibility;
+mod panel;
+mod wayland;
+mod webdav;
+
+use anyhow::{Context, Result, ensure};
+use futures_util::StreamExt;
+use std::{
+    fs,
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use tokio::time::{sleep, timeout};
+use zbus::{Connection, OwnedObjectPath, Variant, connection::Builder};
+
+const BUS: Option<&str> = Some("org.freedesktop.IBus");
+const ROOT: &str = "/org/freedesktop/IBus";
+const CTX: Option<&str> = Some("org.freedesktop.IBus.InputContext");
+const BINARY: &str = env!("CARGO_BIN_EXE_quills");
+const COMPONENT_XML: &str = include_str!("../../packaging/linux/quills.xml");
+
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn isolated(exe: &str, dir: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env("HOME", dir)
+        .env("LC_ALL", "C.UTF-8")
+        .env("DISPLAY", ":191")
+        .env_remove("AT_SPI_BUS_ADDRESS")
+        .env_remove("XAUTHORITY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("IBUS_ADDRESS_FILE")
+        .env_remove("DBUS_STARTER_ADDRESS")
+        .env_remove("DBUS_STARTER_BUS_TYPE")
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_CONFIG_HOME", dir.join("cfg"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_RUNTIME_DIR", dir)
+        .env(
+            "XDG_DATA_DIRS",
+            format!("{}/share:/usr/local/share:/usr/share", dir.display()),
+        )
+        .env("IBUS_COMPONENT_PATH", dir.join("components"))
+        .env("IBUS_ADDRESS", format!("unix:path={}/ibus", dir.display()))
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}/session", dir.display()),
+        );
+    cmd
+}
+
+async fn wait_for(path: &Path) -> Result<()> {
+    for _ in 0..150 {
+        if path.try_exists()? {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(30)).await;
+    }
+    anyhow::bail!("socket startup timed out")
+}
+
+async fn process(conn: &Connection, id: &OwnedObjectPath, key: u32) -> Result<bool> {
+    let result = conn
+        .call_method(BUS, id.as_str(), CTX, "ProcessKeyEvent", &(key, 0u32, 0u32))
+        .await?;
+    Ok(result.body().deserialize()?)
+}
+
+async fn field(bus: &Connection, ctx: &OwnedObjectPath, purpose: u32, hints: u32) -> Result<()> {
+    bus.call_method(
+        BUS,
+        ctx.as_str(),
+        Some("org.freedesktop.DBus.Properties"),
+        "Set",
+        &(
+            "org.freedesktop.IBus.InputContext",
+            "ContentType",
+            Variant::from((purpose, hints)),
+        ),
+    )
+    .await?;
+    sleep(Duration::from_millis(60)).await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires ibus-daemon and dbus-daemon"]
+async fn registered_input_context() -> Result<()> {
+    timeout(Duration::from_secs(25), exercise()).await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn display_language_updates_the_live_ibus_menu() -> Result<()> {
+    let rig = launch(false).await?;
+    let dir = rig.tmp.path();
+    // Request property signals on the client instead of delegating to a panel.
+    rig.bus
+        .call_method(
+            BUS,
+            rig.ctx.as_str(),
+            CTX,
+            "SetCapabilities",
+            &(1u32 | 2 | 4 | 8 | 16,),
+        )
+        .await?;
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    for (lang, label) in [("zh", "银翎设置"), ("en", "Quills Settings")] {
+        let file = dir.join("language.toml");
+        fs::write(&file, format!("language = '{lang}'\nlearning = false\n"))?;
+        ensure!(
+            isolated(BINARY, dir)
+                .arg("config")
+                .arg(file)
+                .output()?
+                .status
+                .success()
+        );
+        timeout(Duration::from_secs(3), async {
+            while let Some(message) = stream.next().await {
+                let message = message?;
+                let header = message.header();
+                if header
+                    .path()
+                    .is_some_and(|p| p.as_str() == rig.ctx.as_str())
+                    && header
+                        .member()
+                        .is_some_and(|m| m.as_str() == "RegisterProperties")
+                    && message
+                        .body()
+                        .data()
+                        .bytes()
+                        .windows(label.len())
+                        .any(|v| v == label.as_bytes())
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+            anyhow::bail!("IBus disconnected while waiting for {label}")
+        })
+        .await
+        .context("the menu language did not update")??;
+        for byte in b"nihao " {
+            ensure!(process(&rig.bus, &rig.ctx, (*byte).into()).await?);
+        }
+        expect_commit(&rig.ctx, &mut stream, "你好").await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an isolated IBus daemon with surrounding text support"]
+async fn surrounding_text_opt_in() -> Result<()> {
+    async fn capabilities(rig: &Rig, surrounding: bool) -> Result<()> {
+        let caps = 1u32 | 2 | 4 | 8 | if surrounding { 32 } else { 0 };
+        rig.bus
+            .call_method(BUS, rig.ctx.as_str(), CTX, "SetCapabilities", &(caps,))
+            .await?;
+        Ok(())
+    }
+    async fn requests(stream: &mut zbus::MessageStream, rig: &Rig) -> Result<usize> {
+        let mut count = 0;
+        while let Ok(Some(message)) = timeout(Duration::from_millis(250), stream.next()).await {
+            let m = message?;
+            let header = m.header();
+            if header
+                .path()
+                .is_some_and(|p| p.as_str() == rig.ctx.as_str())
+                && header
+                    .member()
+                    .is_some_and(|n| n.as_str() == "RequireSurroundingText")
+            {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+    let mut rig = launch(false).await?;
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    capabilities(&rig, true).await?;
+    assert_eq!(requests(&mut stream, &rig).await?, 0);
+    let root = rig.tmp.path();
+    let config = root.join("opt-in.toml");
+    let save = |settings: &str| -> Result<()> {
+        fs::write(&config, settings)?;
+        ensure!(
+            isolated(BINARY, root)
+                .arg("config")
+                .arg(&config)
+                .output()?
+                .status
+                .success()
+        );
+        Ok(())
+    };
+    save("learning = false\nsurrounding = true\n")?;
+    assert_eq!(requests(&mut stream, &rig).await?, 1);
+    for (purpose, hints) in [(8, 0), (9, 0), (0, 1 << 11)] {
+        field(&rig.bus, &rig.ctx, purpose, hints).await?;
+        capabilities(&rig, false).await?;
+        capabilities(&rig, true).await?;
+        assert_eq!(requests(&mut stream, &rig).await?, 0);
+    }
+    capabilities(&rig, false).await?;
+    field(&rig.bus, &rig.ctx, 0, 0).await?;
+    assert_eq!(requests(&mut stream, &rig).await?, 0);
+    capabilities(&rig, true).await?;
+    assert_eq!(requests(&mut stream, &rig).await?, 1);
+    field(&rig.bus, &rig.ctx, 0, 0).await?;
+    assert_eq!(requests(&mut stream, &rig).await?, 0);
+    save("enabled = false\nsurrounding = true\n")?;
+    capabilities(&rig, false).await?;
+    capabilities(&rig, true).await?;
+    assert_eq!(requests(&mut stream, &rig).await?, 0);
+    terminate(&mut rig.service)
+}
+
+struct Rig {
+    service: Process,
+    bus: Connection,
+    ctx: OwnedObjectPath,
+    _ibus: Process,
+    _dbus: Process,
+    tmp: tempfile::TempDir,
+    startup: Duration,
+}
+
+fn terminate(service: &mut Process) -> Result<()> {
+    ensure!(
+        Command::new("kill")
+            .args(["-TERM", &service.0.id().to_string()])
+            .status()?
+            .success()
+    );
+    ensure!(service.0.wait()?.success());
+    Ok(())
+}
+
+async fn session_bus(root: &Path) -> Result<Process> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+    // A private, EXTERNAL-only, Unix-socket test bus with no activation dirs.
+    fs::write(
+        root.join("bus.conf"),
+        format!(
+            r#"<busconfig><type>session</type>
+        <listen>unix:path={}/session</listen><auth>EXTERNAL</auth><apparmor mode="disabled"/>
+        <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>"#,
+            root.display()
+        ),
+    )?;
+    let dbus = Process(
+        isolated("dbus-daemon", root)
+            .arg("--nofork")
+            .arg(format!("--config-file={}/bus.conf", root.display()))
+            .spawn()?,
+    );
+    wait_for(&root.join("session")).await?;
+    Ok(dbus)
+}
+
+#[tokio::test]
+#[ignore = "requires dbus-daemon, no desktop or IBus"]
+async fn cold_management_without_ibus() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let session = session_bus(root).await?;
+    let mut c = tokio::process::Command::from(isolated(BINARY, root));
+    let first = timeout(
+        Duration::from_secs(8),
+        c.args(["dict", "add", "冷启动", "leng qi dong"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let result = isolated(BINARY, root).args(["dict", "search"]).output()?;
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout)?.matches("冷启动").count(),
+        1
+    );
+    drop(session);
+    // Shutdown after session loss must release the writer lock.
+    let lock = fs::File::open(root.join("data/quills/writer.lock"))?;
+    timeout(Duration::from_secs(3), async {
+        while lock.try_lock().is_err() {
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+fn prepare(learning: bool) -> Result<tempfile::TempDir> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    // A machine can already have an older version installed. The service
+    // under test must see the data shipped with this source tree.
+    fs::create_dir(root.join("share"))?;
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("resources"),
+        root.join("share/quills"),
+    )?;
+    if !learning {
+        fs::create_dir_all(root.join("cfg/quills"))?;
+        fs::write(root.join("cfg/quills/config.toml"), "learning = false\n")?;
+    }
+    fs::create_dir(root.join("components"))?;
+    // GTK's standalone panel expects the host XKB layout to exist even
+    // though the isolated test client always requests Quills.
+    let simple = Path::new("/usr/share/ibus/component/simple.xml");
+    if simple.is_file() {
+        fs::copy(simple, root.join("components/simple.xml"))?;
+    }
+    let xml = COMPONENT_XML.replace("/usr/bin/quills", BINARY);
+    fs::write(root.join("components/quills.xml"), xml)?;
+    Ok(tmp)
+}
+
+#[test]
+#[ignore = "requires the IBus registry cache tools"]
+fn registry_cache() -> Result<()> {
+    let temp = prepare(false)?;
+    let dir = temp.path();
+    let file = format!("--file={}/registry.cache", dir.display());
+    for task in ["write-cache", "read-cache"] {
+        let output = isolated("ibus", dir).args([task, &file]).output()?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        ensure!(
+            output.status.success() && !errors.contains("CRITICAL"),
+            "{task} failed: {errors}"
+        );
+        if task == "read-cache" {
+            let xml = String::from_utf8(output.stdout)?;
+            assert!(xml.contains("<name>quills</name>"));
+            assert!(xml.contains("<longname>Quills</longname>"));
+            assert!(xml.contains("<symbol>Q</symbol>"));
+            assert!(xml.contains(&format!("<exec>{BINARY} service</exec>")));
+        }
+    }
+    Ok(())
+}
+
+async fn launch(learning: bool) -> Result<Rig> {
+    let tmp = prepare(learning)?;
+    let root = tmp.path();
+    let _dbus = session_bus(root).await?;
+    let (_ibus, bus) = start_ibus(root).await?;
+    let start = Instant::now();
+    let mut service = Process(
+        isolated(BINARY, root)
+            .arg("service")
+            .stderr(Stdio::from(fs::File::create(root.join("service.stderr"))?))
+            .spawn()?,
+    );
+    let ctx = activate(&bus, &mut service).await?;
+    ensure!(
+        process(&bus, &ctx, b'n' as u32).await?,
+        "first key not handled"
+    );
+    let startup = start.elapsed();
+    ensure!(
+        process(&bus, &ctx, 0xff1b).await?,
+        "cannot cancel startup preedit"
+    );
+    Ok(Rig {
+        service,
+        bus,
+        ctx,
+        _ibus,
+        _dbus,
+        tmp,
+        startup,
+    })
+}
+
+async fn start_ibus(root: &Path) -> Result<(Process, Connection)> {
+    let _ibus = Process(
+        isolated("ibus-daemon", root)
+            .args([
+                "--single",
+                "--cache=none",
+                "--emoji-extension=disable",
+                "--timeout=3500",
+            ])
+            .arg(format!("--address=unix:path={}/ibus", root.display()))
+            .stderr(Stdio::from(fs::File::create(root.join("ibus.log"))?))
+            .spawn()?,
+    );
+    wait_for(&root.join("ibus")).await?;
+    let bus = Builder::address(format!("unix:path={}/ibus", root.display()).as_str())
+        .build()
+        .await?;
+    Ok((_ibus, bus))
+}
+
+async fn activate(bus: &Connection, quills: &mut Process) -> Result<OwnedObjectPath> {
+    let start = Instant::now();
+    loop {
+        if bus
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetNameOwner",
+                &("org.freedesktop.IBus.Quills",),
+            )
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        ensure!(quills.0.try_wait()?.is_none(), "service terminated");
+        ensure!(
+            start.elapsed() < Duration::from_secs(9),
+            "engine registration timed out"
+        );
+        sleep(Duration::from_millis(4)).await;
+    }
+    activate_context(bus).await
+}
+
+async fn activate_context(bus: &Connection) -> Result<OwnedObjectPath> {
+    let reply = bus
+        .call_method(BUS, ROOT, BUS, "CreateInputContext", &("gtk4:quills-test",))
+        .await?;
+    let ctx: OwnedObjectPath = reply.body().deserialize()?;
+    bus.call_method(
+        BUS,
+        ctx.as_str(),
+        CTX,
+        "SetCapabilities",
+        &(1u32 | 2 | 4 | 8,),
+    )
+    .await?;
+    bus.call_method(BUS, ctx.as_str(), CTX, "FocusIn", &())
+        .await?;
+    bus.call_method(BUS, ROOT, BUS, "SetGlobalEngine", &("quills",))
+        .await
+        .context("registered engine activation")?;
+    Ok(ctx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the matching Quills DEB installed in the disposable test environment"]
+async fn installed_component_first_input() -> Result<()> {
+    timeout(Duration::from_secs(20), async {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let installed = fs::read("/usr/share/ibus/component/quills.xml")?;
+        ensure!(
+            installed == COMPONENT_XML.as_bytes(),
+            "install the matching DEB"
+        );
+        fs::create_dir(dir.join("components"))?;
+        // Use the installed registration unchanged. In particular, do not
+        // rewrite the executable or pre-start the service as launch() does.
+        fs::write(dir.join("components/quills.xml"), installed)?;
+        let session = session_bus(dir).await?;
+        let (ibus, bus) = start_ibus(dir).await?;
+        let cli = |arg: &str| isolated("/usr/bin/quills", dir).arg(arg).output();
+        let paths = cli("paths")?;
+        ensure!(
+            paths.status.success()
+                && String::from_utf8(paths.stdout)?.contains("resource_dir = /usr/share/quills")
+        );
+        let check = cli("doctor")?;
+        ensure!(
+            check.status.success()
+                && String::from_utf8(check.stdout)?.contains("Quills engine registered")
+        );
+        ensure!(!dir.join("data/quills").exists() && !dir.join("cfg/quills").exists());
+        let ctx = activate_context(&bus).await?;
+        let mut stream = zbus::MessageStream::from(&bus);
+        for byte in b"nihao " {
+            ensure!(process(&bus, &ctx, (*byte).into()).await?);
+        }
+        expect_commit(&ctx, &mut stream, "你好").await?;
+        let lock = fs::File::open(dir.join("data/quills/writer.lock"))?;
+        ensure!(
+            lock.try_lock().is_err(),
+            "IBus did not launch the installed service"
+        );
+        drop(session);
+        while lock.try_lock().is_err() {
+            sleep(Duration::from_millis(40)).await;
+        }
+        drop(ibus);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "restarts a private ibus-daemon while composing"]
+async fn reconnect_drops_uncommitted_text() -> Result<()> {
+    timeout(Duration::from_secs(22), async {
+        let mut rig = launch(true).await?;
+        for byte in b"xinjiapo" {
+            ensure!(process(&rig.bus, &rig.ctx, (*byte).into()).await?);
+        }
+        rig._ibus.0.kill()?;
+        rig._ibus.0.wait()?;
+        let root = rig.tmp.path();
+        if root.join("ibus").try_exists()? {
+            fs::remove_file(root.join("ibus"))?;
+        }
+        let (_replacement, bus) = start_ibus(root).await?;
+        let ctx = activate(&bus, &mut rig.service).await?;
+        let mut stream = zbus::MessageStream::from(&bus);
+        ensure!(
+            !process(&bus, &ctx, 32).await?,
+            "old composition survived disconnect"
+        );
+        for byte in b"nihao " {
+            ensure!(process(&bus, &ctx, (*byte).into()).await?);
+        }
+        expect_commit(&ctx, &mut stream, "你好").await?;
+        terminate(&mut rig.service)?;
+        let db = rusqlite::Connection::open(root.join("data/quills/user.db"))?;
+        let count: i64 = db.query_row("SELECT sum(count) FROM word_stats", [], |r| r.get(0))?;
+        assert_eq!(count, 1);
+        Ok(())
+    })
+    .await?
+}
+
+async fn exercise() -> Result<()> {
+    let Rig {
+        service: mut quills,
+        bus,
+        ctx,
+        tmp,
+        _ibus,
+        _dbus,
+        ..
+    } = launch(true).await?;
+    let root = tmp.path();
+    let log = root.join("state/quills/logs/service.log");
+    assert!(!log.exists());
+    fs::write(root.join("logging.toml"), "diagnostic_log = true\n")?;
+    ensure!(
+        isolated(BINARY, root)
+            .arg("config")
+            .arg(root.join("logging.toml"))
+            .output()?
+            .status
+            .success()
+    );
+    assert!(fs::read_to_string(&log)?.contains("logging-enabled"));
+    let diagnostic = isolated(BINARY, root).arg("doctor").output()?;
+    assert!(String::from_utf8(diagnostic.stdout)?.contains("Quills engine registered"));
+    let mut stream = zbus::MessageStream::from(&bus);
+    for byte in b"nihao " {
+        ensure!(process(&bus, &ctx, *byte as u32).await?, "key not handled");
+    }
+    ensure!(!process(&bus, &ctx, 32).await?);
+    expect_commit(&ctx, &mut stream, "你好").await?;
+    drop(stream);
+    for byte in b"ni" {
+        assert!(process(&bus, &ctx, *byte as u32).await?);
+    }
+    for (purpose, marker) in [(8, "privatepassword "), (9, "154692730 ")] {
+        field(&bus, &ctx, purpose, 0).await?;
+        for byte in marker.bytes() {
+            assert!(!process(&bus, &ctx, byte.into()).await?);
+        }
+    }
+    field(&bus, &ctx, 0, 1 << 11).await?;
+    for byte in b"xinjiapo " {
+        assert!(process(&bus, &ctx, (*byte).into()).await?);
+    }
+    field(&bus, &ctx, 0, 0).await?;
+    let backup = isolated(BINARY, root)
+        .arg("backup")
+        .arg(root.join("privacy.db"))
+        .output()?;
+    assert!(backup.status.success());
+    for file in [
+        "data/quills/user.db",
+        "data/quills/user.db-wal",
+        "state/quills/logs/service.log",
+        "service.stderr",
+        "ibus.log",
+        "privacy.db",
+    ] {
+        let bytes = fs::read(root.join(file))?;
+        for marker in ["privatepassword", "154692730", "xinjiapo", "新加坡"] {
+            assert!(
+                !bytes.windows(marker.len()).any(|s| s == marker.as_bytes()),
+                "private marker persisted in {file}"
+            );
+        }
+    }
+    assert!(!fs::read_to_string(root.join("ibus.log"))?.contains("CRITICAL"));
+    let second = isolated(BINARY, root).arg("service").status()?;
+    assert!(second.success());
+    let output = isolated(BINARY, root)
+        .args(["dict", "add", "银羽", "yin yu"])
+        .output()?;
+    ensure!(output.status.success(), "management call failed");
+    assert!(quills.0.try_wait()?.is_none());
+    terminate(&mut quills)?;
+    let db = rusqlite::Connection::open(root.join("data/quills/user.db"))?;
+    let count: i64 = db.query_row("SELECT sum(count) FROM word_stats", [], |r| r.get(0))?;
+    assert_eq!(count, 1);
+    let synced: i64 = db.query_row("SELECT count(*) FROM sync_state", [], |r| r.get(0))?;
+    assert_eq!(synced, 1); // Only the manual dict add, never learning.
+    drop(db);
+    let diagnostics = fs::read_to_string(log)?;
+    assert!(diagnostics.contains("service-stopped"));
+    assert!(!diagnostics.contains("你好") && !diagnostics.contains("银羽"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "restarts the service on a private IBus after clearing its cache"]
+async fn restart_after_cache_removal() -> Result<()> {
+    let mut rig = launch(true).await?;
+    let root = rig.tmp.path();
+    for args in [
+        ["dict", "add", "银羽", "yin yu"].as_slice(),
+        &["dict", "prefer", "ni", "泥", "ni", "pin"],
+    ] {
+        ensure!(isolated(BINARY, root).args(args).output()?.status.success());
+    }
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    for byte in b"nihao " {
+        ensure!(process(&rig.bus, &rig.ctx, (*byte).into()).await?);
+    }
+    expect_commit(&rig.ctx, &mut stream, "你好").await?;
+    drop(stream);
+    terminate(&mut rig.service)?;
+    let cache = root.join("cache/quills");
+    fs::create_dir_all(&cache)?;
+    fs::write(cache.join("obsolete"), "discardable")?;
+    fs::remove_dir_all(cache)?;
+    rig.service = Process(isolated(BINARY, root).arg("service").spawn()?);
+    let ctx = activate(&rig.bus, &mut rig.service).await?;
+    let output = isolated(BINARY, root).args(["dict", "search"]).output()?;
+    ensure!(output.status.success());
+    let entries = String::from_utf8(output.stdout)?;
+    assert!(entries.contains("银羽") && entries.contains("Pin(0)"));
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    for byte in b"ni " {
+        ensure!(process(&rig.bus, &ctx, (*byte).into()).await?);
+    }
+    expect_commit(&ctx, &mut stream, "泥").await?;
+    terminate(&mut rig.service)?;
+    let db = rusqlite::Connection::open(root.join("data/quills/user.db"))?;
+    let stats: (i64, i64) =
+        db.query_row("SELECT count(*), sum(count) FROM word_stats", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    assert_eq!(stats, (2, 2));
+    assert!(!root.join("state/quills/logs").exists());
+    Ok(())
+}
+
+async fn expect_commit(
+    ctx: &OwnedObjectPath,
+    stream: &mut zbus::MessageStream,
+    expected: &str,
+) -> Result<()> {
+    let mut commits = vec![];
+    let mut preedit = false;
+    let mut lookup = false;
+    while let Ok(Some(message)) = timeout(Duration::from_millis(350), stream.next()).await {
+        let m = message?;
+        if m.header().path().is_none_or(|p| p.as_str() != ctx.as_str()) {
+            continue;
+        }
+        let header = m.header();
+        match header.member().map(|n| n.as_str()) {
+            Some("CommitText") => {
+                let body = m.body();
+                let value: Variant<'_> = body.deserialize()?;
+                if let Variant::Structure(text) = value
+                    && let Some(Variant::Str(s)) = text.fields().get(2)
+                {
+                    commits.push(s.to_string());
+                }
+            }
+            Some("UpdatePreeditText" | "UpdatePreeditTextWithMode") => preedit = true,
+            Some("UpdateLookupTable") => lookup = true,
+            _ => {}
+        }
+    }
+    assert_eq!(commits, [expected]);
+    assert!(preedit && lookup);
+    Ok(())
+}
+
+fn timings(label: &str, times: &mut [Duration]) {
+    times.sort_unstable();
+    let pct = |p: usize| times[(times.len() * p).div_ceil(100) - 1].as_secs_f64() * 1e3;
+    eprintln!(
+        "{label} n={} P50={:.3}ms P95={:.3}ms P99={:.3}ms max={:.3}ms",
+        times.len(),
+        pct(50),
+        pct(95),
+        pct(99),
+        pct(100)
+    );
+}
+fn memory_kib(pid: u32) -> Result<usize> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))?;
+    Ok(stat
+        .lines()
+        .find_map(|l| l.strip_prefix("Pss:"))
+        .context("PSS missing")?
+        .split_whitespace()
+        .next()
+        .context("PSS empty")?
+        .parse()?)
+}
+fn ticks(pid: u32) -> Result<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let fields: Vec<_> = stat
+        .rsplit_once(')')
+        .context("invalid process stats")?
+        .1
+        .split_whitespace()
+        .collect();
+    Ok(fields[11].parse::<u64>()? + fields[12].parse::<u64>()?)
+}
+
+async fn measure_signal(rig: &Rig, n: usize, label: &str) -> Result<()> {
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    let mut times = Vec::with_capacity(n);
+    for _ in 0..n {
+        let start = Instant::now();
+        ensure!(process(&rig.bus, &rig.ctx, b'a' as u32).await?);
+        loop {
+            let m = timeout(Duration::from_secs(2), stream.next())
+                .await?
+                .context("IBus disconnected")??;
+            let header = m.header();
+            if header
+                .path()
+                .is_some_and(|p| p.as_str() == rig.ctx.as_str())
+                && header
+                    .member()
+                    .is_some_and(|m| m.as_str() == "UpdateLookupTable")
+                && m.body().deserialize::<(Variant<'_>, bool)>()?.1
+            {
+                times.push(start.elapsed());
+                break;
+            }
+        }
+        ensure!(process(&rig.bus, &rig.ctx, 0xff1b).await?);
+    }
+    timings(label, &mut times);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "release process benchmark using real daemons and /proc"]
+async fn measure_service() -> Result<()> {
+    let mut starts = Vec::new();
+    for _ in 0..29 {
+        let mut rig = timeout(Duration::from_secs(12), launch(false)).await??;
+        starts.push(rig.startup);
+        terminate(&mut rig.service)?;
+    }
+    let mut rig = launch(false).await?;
+    starts.push(rig.startup);
+    timings("process start to first IBus key reply", &mut starts);
+    measure_signal(&rig, 500, "key to IBus lookup signal (no screen)").await?;
+    let pid = rig.service.0.id();
+    eprintln!("service PSS = {} KiB", memory_kib(pid)?);
+    let root = rig.tmp.path();
+    let file = root.join("import.tsv");
+    let mut tsv = String::new();
+    for i in 0..20_000 {
+        tsv.push_str(&format!("测试词{i}\tce shi ci\t123\t\n"));
+    }
+    fs::write(&file, tsv)?;
+    let mut importing = Process(
+        isolated(BINARY, root)
+            .args(["dict", "import"])
+            .arg(file)
+            .arg("--apply")
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    measure_signal(&rig, 500, "IBus lookup during bulk import").await?;
+    ensure!(importing.0.wait()?.success());
+    eprintln!("service PSS after 20000 imports = {} KiB", memory_kib(pid)?);
+    let db = rusqlite::Connection::open(root.join("data/quills/user.db"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let mut saving = Process(
+        isolated(BINARY, root)
+            .args(["dict", "add", "未提交词", "wei ti jiao ci"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    sleep(Duration::from_millis(100)).await;
+    measure_signal(&rig, 500, "IBus lookup during SQLite write lock").await?;
+    eprintln!("service PSS during write lock = {} KiB", memory_kib(pid)?);
+    ensure!(!saving.0.wait()?.success());
+    db.execute_batch("ROLLBACK")?;
+    terminate(&mut rig.service)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "compare full IBus key replies with the optional model off and on"]
+async fn measure_rerank() -> Result<()> {
+    let mut rig = launch(false).await?;
+    let root = rig.tmp.path();
+    let file = root.join("test-settings.toml");
+    let sentence = b"jintianxiawuwohepengyouqubinhaiwansanbuzaiqushushizhongxinchifan";
+    assert_eq!(sentence.len(), 64);
+    for rerank in [false, true] {
+        fs::write(&file, format!("learning = false\nrerank = {rerank}\n"))?;
+        let save = isolated(BINARY, root).arg("config").arg(&file).output()?;
+        ensure!(save.status.success());
+        let doctor = isolated(BINARY, root).arg("doctor").output()?;
+        ensure!(
+            doctor.status.success()
+                && !String::from_utf8(doctor.stdout)?.contains("Reranker unavailable")
+        );
+        let mut elapsed = Vec::with_capacity(10_064);
+        for _ in 0..10_000usize.div_ceil(sentence.len()) {
+            for &key in sentence {
+                let start = Instant::now();
+                ensure!(process(&rig.bus, &rig.ctx, key.into()).await?);
+                elapsed.push(start.elapsed());
+            }
+            ensure!(process(&rig.bus, &rig.ctx, 0xff1b).await?);
+        }
+        timings(
+            &format!("IBus ProcessKeyEvent rerank={rerank}"),
+            &mut elapsed,
+        );
+        eprintln!(
+            "rerank={rerank} service PSS = {} KiB",
+            memory_kib(rig.service.0.id())?
+        );
+    }
+    terminate(&mut rig.service)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "five-minute idle CPU and PSS measurement"]
+async fn measure_idle() -> Result<()> {
+    let mut rig = launch(false).await?;
+    let pid = rig.service.0.id();
+    let out = Command::new("getconf").arg("CLK_TCK").output()?;
+    let hz: f64 = std::str::from_utf8(&out.stdout)?.trim().parse()?;
+    let before = ticks(pid)?;
+    let start = Instant::now();
+    eprintln!(
+        "idle measurement started, initial PSS = {} KiB",
+        memory_kib(pid)?
+    );
+    sleep(Duration::from_secs(300)).await;
+    let delta = ticks(pid)? - before;
+    let elapsed = start.elapsed().as_secs_f64();
+    eprintln!(
+        "idle delta {delta} ticks @ {hz} Hz over {elapsed:.2}s = {:.5}% of one CPU, PSS = {} KiB",
+        delta as f64 / hz / elapsed * 100.,
+        memory_kib(pid)?
+    );
+    ensure!(process(&rig.bus, &rig.ctx, b'n' as u32).await?);
+    terminate(&mut rig.service)
+}

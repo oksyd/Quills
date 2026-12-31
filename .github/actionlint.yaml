@@ -1,0 +1,5 @@
+# Remove when actionlint recognizes GitHub's Ubuntu 26.04 image.
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - '^label "ubuntu-26\.04" is unknown\.'

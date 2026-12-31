@@ -1,0 +1,148 @@
+name: Draft release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: quills-draft-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.event.created
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the version tag and skip existing releases before checkout
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          releases=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$GITHUB_REF_NAME" <<< "$releases"; then
+            echo "::notice::$GITHUB_REF_NAME already has a draft or published release. Skipping."
+            exit 0
+          fi
+          version=$(gh api "$repo/contents/Cargo.toml?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' |
+            python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])')
+          if [[ "$GITHUB_REF_NAME" != "$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME must match Cargo.toml version $version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Embed the release verification key when signing is configured
+        if: steps.release.outputs.version
+        env:
+          SIGNING_KEY: ${{ secrets.QUILLS_UPDATE_SIGNING_KEY }}
+        run: |
+          if [[ -z "$SIGNING_KEY" ]]; then
+            echo "::notice::No signing key configured. Updates will rely on GitHub's SHA-256 digests."
+            exit 0
+          fi
+          # Ed25519 SubjectPublicKeyInfo has a 12-byte prefix and a 32-byte raw key.
+          spki=$(openssl pkey -passin pass: -pubout -outform DER <<< "$SIGNING_KEY" | base64 -w0)
+          [[ "$spki" =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]]
+          echo "QUILLS_UPDATE_PUBLIC_KEY=${spki:16}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7.0.1
+        if: steps.release.outputs.version
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.dockerignore
+            /.gitattributes
+            /.github/
+            /.gitignore
+            /Cargo.toml
+            /Cargo.lock
+            /rust-toolchain.toml
+            /build.rs
+            /LICENSE
+            /README.md
+            /CHANGELOG.md
+            /src/
+            /tests/
+            /resources/
+            /packaging/linux/
+
+      - name: Check package metadata and prepare build dependencies
+        if: steps.release.outputs.version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          python3 .github/scripts/privacy.py
+          grep -Fx "Version: $VERSION" packaging/linux/control
+          grep -F "<version>$VERSION</version>" packaging/linux/quills.xml
+          [[ "$(head -n 1 resources/manifest.txt)" == "quills $VERSION" ]]
+          if ! pkg-config --exists fontconfig; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config
+          fi
+
+      - name: Build and verify amd64 DEB
+        if: steps.release.outputs.version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          # The packager reads cargo metadata offline, including dev dependencies.
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          cargo build --release --frozen
+          cp target/release/quills "$RUNNER_TEMP/quills"
+          cargo run --release --frozen --features tools -- tools package \
+            --binary "$RUNNER_TEMP/quills" --output "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/dist" || exit 1
+          deb="quills_${VERSION}_amd64.deb"
+          sha256sum --check SHA256SUMS
+          [[ "$(dpkg-deb -f "$deb" Version)" == "$VERSION" ]]
+          [[ "$(dpkg-deb -f "$deb" Architecture)" == amd64 ]]
+          dpkg-deb --raw-extract "$deb" "$RUNNER_TEMP/inspect"
+          find "$RUNNER_TEMP/inspect" -type f -print0 |
+            xargs -0 python3 "$GITHUB_WORKSPACE/.github/scripts/privacy.py"
+
+      - name: Sign the package checksum
+        if: steps.release.outputs.version && env.QUILLS_UPDATE_PUBLIC_KEY
+        env:
+          SIGNING_KEY: ${{ secrets.QUILLS_UPDATE_SIGNING_KEY }}
+        run: |
+          cd "$RUNNER_TEMP/dist" || exit 1
+          openssl pkeyutl -sign -rawin -passin pass: -inkey /dev/stdin \
+            -in SHA256SUMS -out SHA256SUMS.sig <<< "$SIGNING_KEY"
+          openssl pkeyutl -verify -rawin -pubin -keyform DER \
+            -inkey <(printf 'MCowBQYDK2VwAyEA%s' "$QUILLS_UPDATE_PUBLIC_KEY" | base64 -d) \
+            -in SHA256SUMS -sigfile SHA256SUMS.sig
+
+      - name: Create unpublished draft with package and checksum
+        if: steps.release.outputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          cd "$RUNNER_TEMP/dist" || exit 1
+          target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$VERSION" --jq '.sha')
+          if [[ "$target" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $VERSION moved during the build."
+            exit 1
+          fi
+          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
+          assets=("quills_${VERSION}_amd64.deb" SHA256SUMS)
+          if [[ -n "${QUILLS_UPDATE_PUBLIC_KEY:-}" ]]; then
+            assets+=(SHA256SUMS.sig)
+          fi
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --title "Quills $VERSION" \
+            --notes "Ubuntu 26.04 · amd64 · IBus
+
+          [Installation and usage]($docs/packaging/linux/manual.md) · [Changelog]($docs/CHANGELOG.md)" \
+            "${assets[@]}"

@@ -1,0 +1,483 @@
+import { Button, ComboBox, LineEdit, CheckBox, TextEdit, ScrollView } from "std-widgets.slint";
+import { Action, Card, EntryRow, Help, Line, Section, State, Toggle } from "../components/common.slint";
+
+component DictionarySections inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> selected;
+    callback select(int);
+    height: 42px; background: State.soft; border-radius: 11px;
+    HorizontalLayout {
+        padding: 3px; spacing: 3px;
+        for title[i] in root.labels: Action {
+            label: title;
+            enabled: !State.browsing;
+            horizontal-stretch: 1;
+            accessible-role: radio-button;
+            accessible-checkable: true;
+            accessible-checked: i == root.selected;
+            background: i == root.selected ? State.surface : self.hovered ? State.line : transparent;
+            activate => { root.select(i); }
+            Text {
+                text: title; color: i == root.selected ? State.ink : State.muted;
+                horizontal-alignment: center; vertical-alignment: center;
+                font-size: 15px; font-weight: i == root.selected ? 600 : 400;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+component FieldLabel inherits Text {
+    width: State.en ? 94px : 78px; color: State.ink;
+    font-size: 14px; vertical-alignment: center;
+}
+
+component Disclosure inherits Action {
+    in-out property <bool> open;
+    height: 34px; width: title.preferred-width + 36px;
+    accessible-expanded: open;
+    activate => { open = !open; }
+    title := Text {
+        x: 8px; text: root.label; vertical-alignment: center;
+        color: State.muted; accessible-role: none;
+    }
+    Image {
+        x: parent.width - 26px; width: 22px; height: 22px;
+        source: @image-url("../icons/down.svg"); colorize: State.muted;
+        transform-rotation: root.open ? 180deg : 0deg;
+        accessible-role: none;
+    }
+}
+
+component MyEntries inherits VerticalLayout {
+    in property <bool> phrases;
+    private property <bool> details;
+    private property <bool> prefs;
+    private property <bool> editing: State.id != "";
+    spacing: 14px;
+    changed prefs => {
+        if root.prefs && State.preference-scheme == 0 && State.input == "" {
+            State.input = State.reading.to-lowercase().replace-all(" ", "");
+        }
+    }
+    function edit(item: EntryRow) {
+        State.confirm = "";
+        State.id = item.key;
+        State.word = item.word;
+        State.reading = item.reading;
+        State.weight = item.weight;
+        State.note = item.note;
+        State.input = item.input;
+        State.preference-scheme = item.input == "" ? State.scheme : item.scheme;
+        State.preference = item.preference;
+        root.prefs = item.input != "";
+        root.details = item.note != "";
+    }
+    init => { root.prefs = State.input != ""; root.details = State.note != ""; }
+    Card {
+        HorizontalLayout {
+            spacing: 9px;
+            LineEdit {
+                text <=> State.search;
+                placeholder-text: root.phrases
+                    ? @tr("Find a phrase or trigger")
+                    : @tr("Find a word or reading");
+                accessible-label: self.placeholder-text;
+                accepted => { State.action("search"); }
+            }
+            Button {
+                text: State.search == "" ? (root.phrases ? @tr("Phrases" => "Browse") : @tr("Words" => "Browse"))
+                    : @tr("Search");
+                clicked => { State.action("search"); }
+            }
+            Button {
+                text: @tr("New");
+                clicked => {
+                    State.action("new");
+                    root.prefs = false; root.details = false;
+                    State.results = []; State.search = "";
+                }
+            }
+        }
+        if State.results.length > 0: ScrollView {
+            height: min(144px, State.results.length * 36px);
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                padding-right: 12px;
+                for item in State.results: Action {
+                    height: 36px;
+                    label: item.label;
+                    activate => { root.edit(item); }
+                    Text {
+                        x: 10px; width: parent.width - 20px;
+                        text: item.label; color: State.ink;
+                        vertical-alignment: center; overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+        if State.results.length >= 100: Help {
+            text: @tr("Showing up to 100 per type. Narrow the search to find more.");
+        }
+    }
+    Card {
+        Section {
+            text: root.phrases
+                ? (root.editing ? @tr("Edit phrase") : @tr("New phrase"))
+                : (root.editing ? @tr("Edit word") : @tr("New word"));
+        }
+        if !root.phrases: HorizontalLayout {
+            spacing: 10px;
+            FieldLabel { text: @tr("Word"); }
+            LineEdit {
+                text <=> State.word;
+                placeholder-text: @tr("e.g. 组屋");
+                accessible-label: @tr("Word");
+            }
+            FieldLabel { text: @tr("Pinyin"); horizontal-alignment: center; }
+            LineEdit {
+                text <=> State.reading;
+                placeholder-text: "zu wu";
+                accessible-label: @tr("Pinyin");
+            }
+        }
+        if root.phrases: HorizontalLayout {
+            spacing: 10px;
+            FieldLabel { text: @tr("Trigger"); }
+            LineEdit {
+                text <=> State.reading;
+                placeholder-text: @tr("Lowercase letters, e.g. addr");
+                accessible-label: @tr("Trigger");
+            }
+        }
+        if root.phrases: HorizontalLayout {
+            spacing: 10px;
+            FieldLabel { text: @tr("Phrase"); }
+            TextEdit {
+                height: 82px; text <=> State.word;
+                placeholder-text: @tr("Text to insert when you choose this phrase");
+                accessible-label: @tr("Phrase");
+            }
+        }
+        if root.details: HorizontalLayout {
+            spacing: 10px;
+            FieldLabel {
+                text: root.phrases ? @tr("Order") : @tr("Weight");
+            }
+            LineEdit {
+                width: 132px; text <=> State.weight; input-type: number;
+                accessible-label: root.phrases ? @tr("Order") : @tr("Weight");
+            }
+            if !root.phrases: FieldLabel { text: @tr("Note"); horizontal-alignment: center; }
+            if !root.phrases: LineEdit { text <=> State.note; accessible-label: @tr("Note"); }
+            if root.phrases: Help {
+                text: @tr("Lower numbers appear first for the same trigger.");
+            }
+        }
+        if State.confirm.starts-with("delete|"): Help {
+            text: @tr("Delete this entry? This will also remove it from synced devices on the next sync.");
+        }
+        HorizontalLayout {
+            spacing: 10px; cross-axis-alignment: center;
+            Disclosure { label: @tr("Options"); open <=> root.details; }
+            if !root.phrases: Disclosure { label: @tr("Ranking"); open <=> root.prefs; }
+            Rectangle { horizontal-stretch: 1; }
+            if State.confirm.starts-with("delete|"): Button {
+                text: @tr("Cancel");
+                clicked => { State.confirm = ""; State.notice = ""; }
+            }
+            if root.editing: Button {
+                text: State.confirm.starts-with("delete|") ? @tr("Confirm deletion") : @tr("Delete");
+                clicked => { State.action("delete"); }
+            }
+            Button {
+                text: root.phrases ? @tr("Save phrase") : @tr("Save word");
+                enabled: State.reading != "" && State.word != "";
+                clicked => { State.action(root.phrases ? "phrase" : "word"); }
+            }
+        }
+        if root.prefs && !root.phrases: VerticalLayout {
+            spacing: 12px;
+            Line {}
+            Help {
+                text: @tr("Choose how the word and reading above rank for a specific input.");
+            }
+            HorizontalLayout {
+                spacing: 9px;
+                ComboBox {
+                    model: State.schemes; current-index <=> State.preference-scheme;
+                    accessible-label: @tr("Preference scheme");
+                }
+                LineEdit {
+                    text <=> State.input;
+                    placeholder-text: @tr("Input, e.g. zuwu");
+                    accessible-label: @tr("Input");
+                }
+                ComboBox {
+                    model: [@tr("Pin"), @tr("Demote"), @tr("Hide"), @tr("Reset")];
+                    current-index <=> State.preference; accessible-label: @tr("Preference");
+                }
+                Button {
+                    text: @tr("Apply ranking");
+                    enabled: State.word != "" && State.reading != "" && State.input != "";
+                    clicked => { State.action("pref"); }
+                }
+            }
+        }
+    }
+}
+
+component SpellingEditor inherits Card {
+    private property <bool> expanded;
+    private property <string> removing;
+    Disclosure { label: @tr("Preferred spellings"); open <=> root.expanded; }
+    if root.expanded: VerticalLayout {
+        spacing: 10px;
+        Help {
+            text: @tr("Map a short input to a spelling, for example docker → Docker.");
+        }
+        if !State.developer: Help {
+            text: @tr("Paused. Turn on the developer dictionary in Extensions to use preferred spellings.");
+        }
+        for row in State.spelling-rows: HorizontalLayout {
+            spacing: 10px;
+            Text { text: row.reading; color: State.ink; width: 170px; vertical-alignment: center; overflow: elide; }
+            Text { text: row.word; color: State.ink; vertical-alignment: center; overflow: elide; }
+            Button {
+                text: @tr("Edit");
+                clicked => { root.removing = ""; State.spelling-code = row.reading; State.spelling-text = row.word; }
+            }
+            Button {
+                text: root.removing == row.reading ? @tr("Confirm removal") : @tr("Remove");
+                clicked => {
+                    if root.removing == row.reading {
+                        root.removing = ""; State.spelling-code = row.reading; State.action("spelling-remove");
+                    } else { root.removing = row.reading; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            LineEdit {
+                width: 170px; text <=> State.spelling-code;
+                placeholder-text: @tr("Input, e.g. k8s");
+                accessible-label: @tr("Spelling input");
+            }
+            LineEdit {
+                text <=> State.spelling-text; placeholder-text: "Kubernetes";
+                accessible-label: @tr("Preferred spelling");
+            }
+            Button {
+                text: @tr("Add or update");
+                enabled: State.spelling-code != "" && State.spelling-text != "";
+                clicked => { root.removing = ""; State.action("spelling-add"); }
+            }
+        }
+    }
+}
+
+component ManualPath inherits VerticalLayout {
+    private property <bool> expanded;
+    private property <string> local-file;
+    Disclosure { label: @tr("Enter a file path"); open <=> root.expanded; }
+    if root.expanded: HorizontalLayout {
+        spacing: 10px;
+        LineEdit {
+            text <=> root.local-file;
+            placeholder-text: @tr("Absolute path to a .qd file");
+            accessible-label: self.placeholder-text;
+        }
+        Button {
+            text: @tr("Use file");
+            enabled: root.local-file != "";
+            clicked => { State.domain = ""; State.file = root.local-file; }
+        }
+    }
+}
+
+component ExtensionList inherits VerticalLayout {
+    spacing: 14px;
+    init => { State.action("list"); }
+    function target(name: string) {
+        State.file = "";
+        State.domain = name;
+        State.confirm = "";
+        State.notice = "";
+    }
+    Card {
+        Toggle {
+            label: @tr("Developer dictionary");
+            caption: @tr("Recognize names such as Docker, GitHub and Rust.");
+            checked <=> State.developer;
+        }
+    }
+    Card {
+        HorizontalLayout {
+            spacing: 10px;
+            Section { text: @tr("Installed dictionaries"); horizontal-stretch: 1; }
+            Button { text: @tr("Refresh"); clicked => { State.action("list"); } }
+            Button {
+                text: @tr("Add dictionary");
+                enabled: !State.browsing;
+                clicked => { root.target(""); State.action("browse-install"); }
+            }
+        }
+        if State.domain-rows.length == 0: Help {
+            text: @tr("Choose a .qd file to add a specialized vocabulary.");
+        }
+        for row in State.domain-rows: VerticalLayout {
+            spacing: 10px;
+            Line {}
+            HorizontalLayout {
+                spacing: 9px;
+                Text {
+                    text: row.name; color: State.ink; vertical-alignment: center;
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                }
+                Help { text: @tr("{n} entry" | "{n} entries" % row.size); }
+                Button {
+                    text: row.active ? @tr("Disable") : @tr("Enable");
+                    enabled: !State.browsing;
+                    accessible-label: self.text + " " + row.name;
+                    clicked => { root.target(row.name); State.action(row.active ? "disable" : "enable"); }
+                }
+                Button {
+                    text: @tr("Update");
+                    enabled: !State.browsing;
+                    accessible-label: self.text + " " + row.name;
+                    clicked => { root.target(row.name); State.action("browse-install"); }
+                }
+                Button {
+                    text: State.domain == row.name && State.confirm.starts-with("remove|")
+                        ? @tr("Confirm removal")
+                        : @tr("Remove");
+                    enabled: !State.browsing;
+                    accessible-label: self.text + " " + row.name;
+                    clicked => {
+                        if State.domain != row.name || !State.confirm.starts-with("remove|") { root.target(row.name); }
+                        State.action("remove");
+                    }
+                }
+            }
+        }
+    }
+    if State.file != "": Card {
+        Section {
+            text: State.domain == "" ? @tr("Install dictionary")
+                : @tr("Install as {}", State.domain);
+        }
+        Help { text: State.file; }
+        Help {
+            text: @tr("Installing a dictionary with the same name replaces its contents.");
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 10px;
+            Button { text: @tr("Cancel"); clicked => { root.target(""); } }
+            Button {
+                text: State.confirm.starts-with("install|")
+                    ? @tr("Confirm installation") : @tr("Install");
+                clicked => { State.action("install"); }
+            }
+        }
+    }
+    if State.file == "" && !State.browsing: ManualPath {}
+}
+
+component Transfer inherits Card {
+    private property <bool> exporting;
+    DictionarySections {
+        labels: [@tr("Import"), @tr("Export")];
+        selected: root.exporting ? 1 : 0;
+        select(i) => {
+            if root.exporting != (i == 1) {
+                State.file = ""; State.confirm = ""; State.overwrite = false;
+                State.file-preview = ""; State.notice = "";
+                root.exporting = i == 1;
+            }
+        }
+    }
+    Help {
+        text: root.exporting
+            ? @tr("Create a plain text TSV with personal words only. Choose a new filename.")
+            : @tr("Use UTF-8 TSV with word, reading, weight and note. Preview changes before importing.");
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        LineEdit {
+            text <=> State.file;
+            enabled: !State.browsing;
+            placeholder-text: root.exporting ? @tr("New file") : @tr("Personal word list");
+            accessible-label: self.placeholder-text;
+        }
+        Button {
+            text: root.exporting ? @tr("Save as…") : @tr("Choose file…");
+            enabled: !State.browsing;
+            clicked => { State.action(root.exporting ? "browse-export" : "browse-import"); }
+        }
+    }
+    if !root.exporting: CheckBox {
+        text: @tr("Overwrite conflicting words");
+        checked <=> State.overwrite;
+    }
+    if !root.exporting && State.file-preview != "": Help { text: State.file-preview; }
+    HorizontalLayout {
+        alignment: end; spacing: 10px;
+        if !root.exporting: Button {
+            text: @tr("Preview");
+            enabled: !State.browsing && State.file != "" && !State.confirm.starts-with("pending|");
+            clicked => { State.action("preview-import"); }
+        }
+        if !root.exporting: Button {
+            text: @tr("Confirm import");
+            enabled: !State.browsing && State.confirm.starts-with("true|");
+            clicked => { State.action("import"); }
+        }
+        if root.exporting: Button {
+            text: @tr("Export words");
+            enabled: !State.browsing && State.file != "";
+            clicked => { State.action("export"); }
+        }
+    }
+}
+
+export component DictionaryPage inherits VerticalLayout {
+    spacing: 14px;
+    private property <EntryRow> words;
+    private property <EntryRow> phrases;
+    function switch-to(index: int) {
+        if State.dictionary-tab != index {
+            if State.dictionary-tab < 2 {
+                let draft = { label: "", key: State.id, word: State.word, reading: State.reading,
+                    note: State.note, weight: State.weight, input: State.input,
+                    preference: State.preference, scheme: State.preference-scheme };
+                if State.dictionary-tab == 0 { root.words = draft; } else { root.phrases = draft; }
+            }
+            State.file = ""; State.domain = ""; State.file-preview = ""; State.confirm = "";
+            State.overwrite = false; State.notice = "";
+            State.results = []; State.search = "";
+            State.dictionary-tab = index;
+            if index < 2 {
+                let entry = index == 0 ? root.words : root.phrases;
+                State.id = entry.key; State.word = entry.word; State.reading = entry.reading;
+                State.weight = entry.weight == "" ? "1000" : entry.weight;
+                State.note = entry.note; State.input = entry.input;
+                State.preference-scheme = entry.input == "" ? State.scheme : entry.scheme;
+                State.preference = entry.preference;
+            }
+        }
+    }
+    DictionarySections {
+        selected: State.dictionary-tab;
+        labels: [@tr("My words"), @tr("Phrases"), @tr("Extensions"), @tr("Import & export")];
+        select(i) => { root.switch-to(i); }
+    }
+    if State.privacy: Help {
+        text: @tr("Private mode pauses personal and extension dictionaries.");
+    }
+    if State.dictionary-tab == 0: MyEntries { phrases: false; }
+    if State.dictionary-tab == 0: SpellingEditor {}
+    if State.dictionary-tab == 1: MyEntries { phrases: true; }
+    if State.dictionary-tab == 2: ExtensionList {}
+    if State.dictionary-tab == 3: Transfer {}
+}

@@ -1,0 +1,438 @@
+//! A QA-only virtual seat owned by a new, headless GNOME Shell. This test
+//! connects exclusively to its private Unix socket. It cannot use a user's
+//! running session, settings, displays, clipboard or keyboard.
+use super::*;
+
+const REMOTE: Option<&str> = Some("org.gnome.Mutter.RemoteDesktop");
+const SEAT: Option<&str> = Some("org.gnome.Mutter.RemoteDesktop.Session");
+const DISPLAY: &str = "wayland-quills-test";
+
+fn desktop(name: &str, root: &Path) -> Command {
+    let mut c = isolated(name, root);
+    c.current_dir(root)
+        .env_remove("DISPLAY")
+        .env_remove("XAUTHORITY")
+        // GNOME may restart its daemon when it starts XWayland. Follow the
+        // address in this test's XDG_CONFIG_HOME instead of pinning a socket.
+        .env_remove("IBUS_ADDRESS")
+        .env_remove("IBUS_ADDRESS_FILE")
+        .env_remove("GTK_IM_MODULE")
+        .env_remove("QT_IM_MODULE")
+        .env_remove("XMODIFIERS")
+        .env_remove("WAYLAND_SOCKET")
+        .env("WAYLAND_DISPLAY", DISPLAY)
+        .env("GDK_BACKEND", "wayland")
+        .env("XDG_SESSION_TYPE", "wayland")
+        .env("XDG_CURRENT_DESKTOP", "GNOME")
+        .env("GSK_RENDERER", "cairo")
+        .env("GSETTINGS_BACKEND", "keyfile")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .env("GTK_A11Y", "none")
+        .env("NO_AT_BRIDGE", "1")
+        // No route to the system bus or to systemd activation.
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}/session", root.display()),
+        );
+    c
+}
+
+struct Seat {
+    bus: Connection,
+    path: OwnedObjectPath,
+}
+impl Seat {
+    async fn open(root: &Path) -> Result<Self> {
+        let bus = Builder::address(format!("unix:path={}/session", root.display()).as_str())
+            .build()
+            .await?;
+        let reply = bus
+            .call_method(
+                REMOTE,
+                "/org/gnome/Mutter/RemoteDesktop",
+                REMOTE,
+                "CreateSession",
+                &(),
+            )
+            .await?;
+        let path: OwnedObjectPath = reply.body().deserialize()?;
+        bus.call_method(REMOTE, path.as_str(), SEAT, "Start", &())
+            .await?;
+        Ok(Self { bus, path })
+    }
+
+    async fn edge(&self, symbol: u32, pressed: bool) -> Result<()> {
+        self.bus
+            .call_method(
+                REMOTE,
+                self.path.as_str(),
+                SEAT,
+                "NotifyKeyboardKeysym",
+                &(symbol, pressed),
+            )
+            .await?;
+        sleep(Duration::from_millis(45)).await;
+        Ok(())
+    }
+
+    async fn key(&self, symbol: u32) -> Result<()> {
+        self.edge(symbol, true).await?;
+        self.edge(symbol, false).await
+    }
+
+    async fn type_ascii(&self, text: &[u8]) -> Result<()> {
+        for c in text {
+            self.key((*c).into()).await?;
+        }
+        Ok(())
+    }
+
+    async fn shortcut(&self, modifiers: &[u32], key: u32) -> Result<()> {
+        for &modifier in modifiers {
+            self.edge(modifier, true).await?;
+        }
+        self.key(key).await?;
+        for &modifier in modifiers.iter().rev() {
+            self.edge(modifier, false).await?;
+        }
+        sleep(Duration::from_millis(300)).await;
+        Ok(())
+    }
+
+    async fn check_saved(&self, file: &Path, expected: &str) -> Result<()> {
+        self.shortcut(&[0xffe3], b's'.into()).await?;
+        let read_line = || -> Result<String> {
+            let text = fs::read_to_string(file)?;
+            Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
+        };
+        for _ in 0..20 {
+            if read_line()? == expected {
+                // Some editors insert a terminating newline on save and leave
+                // the cursor on the next line. Resume at the end of line one.
+                self.shortcut(&[0xffe3], 0xff50).await?;
+                self.key(0xff57).await?;
+                return Ok(());
+            }
+            sleep(Duration::from_millis(75)).await;
+        }
+        assert_eq!(read_line()?, expected);
+        Ok(())
+    }
+}
+
+fn set_scale(dir: &Path, scale: &str) -> Result<()> {
+    ensure!(
+        desktop("gdctl", dir)
+            .args([
+                "set",
+                "-L",
+                "-M",
+                "Meta-0",
+                "--primary",
+                "--scale",
+                scale,
+                "-L",
+                "-M",
+                "Meta-1",
+                "--scale",
+                "2",
+                "--right-of",
+                "Meta-0",
+            ])
+            .status()?
+            .success(),
+        "virtual monitor configuration failed"
+    );
+    let state = desktop("gdctl", dir)
+        .env("LC_ALL", "C")
+        .arg("show")
+        .output()?;
+    let report = String::from_utf8(state.stdout)?;
+    ensure!(
+        state.status.success()
+            && report.contains(&format!("Scale: {scale}"))
+            && report.contains("Scale: 2.0")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated GNOME Shell, gdctl, headless Mutter and GNOME Text Editor"]
+async fn native_editor() -> Result<()> {
+    exercise_editor(Editor::Gnome, false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated GNOME Shell with XWayland, gdctl and GNOME Text Editor"]
+async fn xwayland_editor() -> Result<()> {
+    exercise_editor(Editor::Gnome, true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated GNOME Shell with XWayland and the Qt6 FeatherPad editor"]
+async fn qt_xwayland() -> Result<()> {
+    exercise_editor(Editor::FeatherPad, true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated GNOME Shell with native Wayland Zed and software Vulkan"]
+async fn zed_native() -> Result<()> {
+    exercise_editor(Editor::Zed, false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated GNOME Shell with native Wayland Ptyxis and a private pseudo-terminal"]
+async fn terminal_native() -> Result<()> {
+    exercise_editor(Editor::Ptyxis, false).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Editor {
+    Gnome,
+    FeatherPad,
+    Zed,
+    Ptyxis,
+}
+
+impl Editor {
+    async fn check(self, seat: &Seat, file: &Path, lines: &[&str]) -> Result<()> {
+        if self != Self::Ptyxis {
+            return seat.check_saved(file, &lines.concat()).await;
+        }
+        // The foreground process receives text only after the PTY's line
+        // discipline sees Enter. No shell, clipboard or editor is involved.
+        seat.key(0xff0d).await?;
+        let expected = lines.join("\n") + "\n";
+        for _ in 0..20 {
+            if fs::read_to_string(file)? == expected {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(fs::read_to_string(file)?, expected);
+        Ok(())
+    }
+
+    fn command(self, dir: &Path) -> Result<Command> {
+        match self {
+            Self::Gnome => Ok(desktop("gnome-text-editor", dir)),
+            Self::Ptyxis => {
+                let mut terminal = desktop("ptyxis", dir);
+                // Ptyxis may keep its window after a foreground process
+                // exits. The lock belongs to tee itself across exec.
+                terminal
+                    .args(["--standalone", "--", "/usr/bin/flock", "--no-fork"])
+                    .arg(dir.join("tty.lock"))
+                    .arg("/usr/bin/tee");
+                Ok(terminal)
+            }
+            Self::FeatherPad => {
+                let mut qt = desktop("featherpad", dir);
+                qt.env("QT_QPA_PLATFORM", "xcb").env("QT_IM_MODULE", "ibus");
+                Ok(qt)
+            }
+            Self::Zed => {
+                fs::create_dir_all(dir.join("cfg/zed"))?;
+                fs::write(
+                    dir.join("cfg/zed/settings.json"),
+                    r#"{
+                    "auto_update":false,"disable_ai":true,"show_welcome":false,
+                    "telemetry":{"metrics":false,"diagnostics":false}
+                }"#,
+                )?;
+                let mut zed = desktop("zed", dir);
+                zed.args(["--foreground", "--user-data-dir"])
+                    .arg(dir.join("zed-data"))
+                    .env("ZED_ALLOW_EMULATED_GPU", "1")
+                    .env_remove("ZED_FORCE_X11")
+                    .env("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/lvp_icd.json")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::from(fs::File::create(dir.join("zed.log"))?));
+                for key in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+                    zed.env(key, "http://127.0.0.1:1");
+                }
+                Ok(zed)
+            }
+        }
+    }
+}
+
+fn xwayland_app(dir: &Path, app: &mut Command) -> Result<()> {
+    // Only the display freshly allocated by this test's own Mutter is valid.
+    let output = fs::read_to_string(dir.join("shell.log"))?;
+    let number: u16 = output
+        .split_once("Using public X11 display :")
+        .and_then(|(_, tail)| tail.split_once(','))
+        .context("headless XWayland not available")?
+        .0
+        .parse()?;
+    let auth = fs::read_dir(dir)?
+        .flatten()
+        .find(|f| {
+            f.file_name()
+                .to_string_lossy()
+                .starts_with(".mutter-Xwaylandauth.")
+        })
+        .context("private Xauthority not created")?;
+    app.env("DISPLAY", format!(":{number}"))
+        .env("XAUTHORITY", auth.path())
+        .env("GDK_BACKEND", "x11")
+        .env("GTK_IM_MODULE", "ibus");
+    Ok(())
+}
+
+async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
+    timeout(Duration::from_secs(38), async {
+        let tmp = prepare(false)?;
+        let dir = tmp.path();
+        // Use only the test's Quills registration, even when a system DEB
+        // with the same service name has already been installed.
+        for name in [
+            "dconf.xml",
+            "memconf.xml",
+            "gtkextension.xml",
+            "gtkpanel.xml",
+        ] {
+            let src = Path::new("/usr/share/ibus/component").join(name);
+            if src.is_file() {
+                fs::copy(src, dir.join("components").join(name))?;
+            }
+        }
+        let session = session_bus(dir).await?;
+        for (schema, key, value) in [
+            (
+                "input-sources",
+                "sources",
+                "[('ibus','quills'), ('xkb','us')]",
+            ),
+            (
+                "input-sources",
+                "mru-sources",
+                "[('ibus','quills'), ('xkb','us')]",
+            ),
+            ("interface", "enable-animations", "false"),
+        ] {
+            ensure!(
+                desktop("gsettings", dir)
+                    .args(["set", &format!("org.gnome.desktop.{schema}"), key, value])
+                    .status()?
+                    .success()
+            );
+        }
+        // The registry entry must launch the input service. Don't start
+        // Quills or set a global engine on the application's behalf.
+        let mut shell = desktop("gnome-shell", dir);
+        if !xwayland {
+            shell.arg("--no-x11");
+        }
+        let mut shell = Process(
+            shell
+                .env("LC_ALL", "C")
+                .args([
+                    "--headless",
+                    "--wayland",
+                    "--virtual-monitor=1920x1440@60",
+                    "--virtual-monitor=1920x1440@60",
+                ])
+                .arg(format!("--wayland-display={DISPLAY}"))
+                .stderr(Stdio::from(fs::File::create(dir.join("shell.log"))?))
+                .spawn()?,
+        );
+        wait_for(&dir.join(DISPLAY)).await?;
+        sleep(Duration::from_millis(1900)).await;
+        ensure!(shell.0.try_wait()?.is_none(), "GNOME Shell exited");
+        set_scale(dir, "1.0")?;
+        let seat = Seat::open(dir).await?;
+        seat.key(0xff1b).await?; // Leave the startup overview.
+        let file = dir.join("check.txt");
+        fs::write(&file, "")?;
+        let mut editor = app.command(dir)?;
+        if xwayland {
+            xwayland_app(dir, &mut editor)?;
+        }
+        let mut editor = Process(editor.arg(&file).spawn()?);
+        sleep(Duration::from_millis(1650)).await;
+        if app == Editor::Zed {
+            sleep(Duration::from_secs(3)).await;
+            // Select "Stay in Restricted Mode" for the empty test directory.
+            seat.shortcut(&[0xffe3, 0xffe9, 0xffe1], b's'.into())
+                .await?;
+        }
+        ensure!(editor.0.try_wait()?.is_none(), "editor failed to start");
+        let mut active = false;
+        for _ in 0..50 {
+            let result = desktop("ibus", dir).arg("engine").output()?;
+            if result.status.success() && result.stdout.trim_ascii() == b"quills" {
+                active = true;
+                break;
+            }
+            sleep(Duration::from_millis(120)).await;
+        }
+        ensure!(active, "GNOME did not activate Quills");
+        seat.type_ascii(b"nihao ").await?;
+        app.check(&seat, &file, &["你好"]).await?;
+        set_scale(dir, "1.5")?;
+        sleep(Duration::from_millis(300)).await;
+        seat.type_ascii(b"woqubasha3").await?;
+        // Home, Right, Right, apostrophe, space. Only the final composition
+        // may be submitted. A duplicated or partial commit fails the check.
+        for symbol in [0xff50, 0xff53, 0xff53, 0x27, 0x20] {
+            seat.key(symbol).await?;
+        }
+        app.check(&seat, &file, &["你好", "我去巴刹"]).await?;
+        // GNOME's default move-to-monitor-right shortcut.
+        seat.shortcut(&[0xffeb, 0xffe1], 0xff53).await?;
+        seat.type_ascii(b"maicai ").await?;
+        app.check(&seat, &file, &["你好", "我去巴刹", "买菜"])
+            .await?;
+        if app == Editor::Ptyxis {
+            seat.type_ascii(b"203.0.113.100").await?;
+            seat.shortcut(&[0xffe1], b';'.into()).await?;
+            seat.type_ascii(b"8080").await?;
+            app.check(
+                &seat,
+                &file,
+                &["你好", "我去巴刹", "买菜", "203.0.113.100:8080"],
+            )
+            .await?;
+            seat.key(0xffe1).await?; // Tap Shift to switch to English.
+            seat.type_ascii(b"git status").await?;
+            app.check(
+                &seat,
+                &file,
+                &[
+                    "你好",
+                    "我去巴刹",
+                    "买菜",
+                    "203.0.113.100:8080",
+                    "git status",
+                ],
+            )
+            .await?;
+            let tty = fs::File::open(dir.join("tty.lock"))?;
+            ensure!(tty.try_lock().is_err(), "tee did not acquire its test lock");
+            seat.shortcut(&[0xffe3], b'c'.into()).await?;
+            timeout(Duration::from_secs(3), async {
+                while tty.try_lock().is_err() {
+                    sleep(Duration::from_millis(40)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("Ctrl+C did not reach tee")??;
+        }
+        let lock = fs::File::open(dir.join("data/quills/writer.lock"))?;
+        ensure!(lock.try_lock().is_err(), "IBus service is not running");
+        drop(editor);
+        drop(shell);
+        drop(session);
+        timeout(Duration::from_secs(3), async {
+            while lock.try_lock().is_err() {
+                sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    })
+    .await?
+}
