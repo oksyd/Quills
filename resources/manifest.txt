@@ -1,4 +1,4 @@
-quills 0.1.11
+quills 0.1.12
 format 1
 5a0248e6068f347aa9c74c9ca12f83b1b89dc32b1e4c23eca57d3c5aec69acdb  cedict.gz
 e0d449b80f4a1464d442c6c472a08e259db9db9b7224b60e52b1eddda214f887  primary.tsv
