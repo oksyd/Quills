@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Ubuntu-26.04%20amd64-536278?style=flat-square" alt="Ubuntu 26.04 amd64">
   <img src="https://img.shields.io/badge/IBus-1.5.27%2B-536278?style=flat-square" alt="IBus 1.5.27+">
-  <img src="https://img.shields.io/badge/Rust-1.101%2B-536278?style=flat-square" alt="Rust 1.101+">
+  <img src="https://img.shields.io/badge/Rust-1.101.0-536278?style=flat-square" alt="Rust 1.101.0">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Code-Apache%202.0-536278?style=flat-square" alt="Code license: Apache 2.0"></a>
 </p>
 

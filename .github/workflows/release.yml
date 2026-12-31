@@ -80,6 +80,12 @@ jobs:
         env:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
+          # Select the same Cargo for the build and the packager's subprocesses.
+          RUSTUP_TOOLCHAIN=$(python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["rust-version"])' < Cargo.toml)
+          export RUSTUP_TOOLCHAIN
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo --version
+
           # The packager reads cargo metadata offline, including dev dependencies.
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cargo build --release --frozen
