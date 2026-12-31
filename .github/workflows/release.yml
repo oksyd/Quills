@@ -54,28 +54,12 @@ jobs:
           [[ "$spki" =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]]
           echo "QUILLS_UPDATE_PUBLIC_KEY=${spki:16}" >> "$GITHUB_ENV"
 
+      # The privacy check reads every tracked file in the tagged commit.
       - uses: actions/checkout@v7.0.1
         if: steps.release.outputs.version
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.dockerignore
-            /.gitattributes
-            /.github/
-            /.gitignore
-            /Cargo.toml
-            /Cargo.lock
-            /rust-toolchain.toml
-            /build.rs
-            /LICENSE
-            /README.md
-            /CHANGELOG.md
-            /src/
-            /tests/
-            /resources/
-            /packaging/linux/
 
       - name: Check package metadata and prepare build dependencies
         if: steps.release.outputs.version
