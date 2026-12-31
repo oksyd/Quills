@@ -120,7 +120,7 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           cd "$RUNNER_TEMP/dist" || exit 1
-          target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$VERSION" --jq '.sha')
+          target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq '.sha')
           if [[ "$target" != "$GITHUB_SHA" ]]; then
             echo "::error::Tag $VERSION moved during the build."
             exit 1
