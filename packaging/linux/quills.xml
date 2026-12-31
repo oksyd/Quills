@@ -3,7 +3,7 @@
   <name>org.freedesktop.IBus.Quills</name>
   <description>Quills offline Pinyin</description>
   <exec>/usr/bin/quills service</exec>
-  <version>0.1.12</version>
+  <version>0.1.13</version>
   <author>Quills contributors</author>
   <license>Apache-2.0</license>
   <homepage>https://github.com/oksyd/Quills</homepage>
