@@ -5,6 +5,7 @@
   "Confirm the current input first": "请先确认当前输入",
   "Correction": "纠错",
   "Could not save the change": "更改未保存",
+  "Edit word · Shift+←": "局部改词 · Shift+←",
   "Empty dictionary": "空词库",
   "Empty model block": "空模型块",
   "Esc to go back": "按 Esc 返回",
@@ -56,5 +57,6 @@
   "Unknown resource format": "未知资源格式",
   "Unpin": "取消置顶",
   "Unsorted keys in model block": "模型块内索引无序",
-  "Unsorted model index": "模型索引无序"
+  "Unsorted model index": "模型索引无序",
+  "← → word · ↑ ↓ preview · Space to insert · Esc to go back": "← → 换词 · ↑ ↓ 预览 · 空格上屏 · Esc 返回"
 }

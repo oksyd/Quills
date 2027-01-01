@@ -119,7 +119,7 @@ impl Database {
             ))
         })? {
             let (k, s) = row?;
-            p.stats.set(k, s);
+            p.stats.set(k, s, cfg);
         }
         Ok(p)
     }
@@ -166,6 +166,15 @@ impl Database {
                 |row| row.get(0),
             )
             .context(tr!("Entry not found"))
+    }
+
+    pub fn restore_word(&mut self, key: &str, stat: Stat) -> Result<()> {
+        // A newer confirmation or an already consumed undo wins the race.
+        self.conn.execute(
+            "INSERT INTO word_stats(key,count,last) VALUES (?1,?2,?3)",
+            params![key, stat.count, stat.last],
+        )?;
+        Ok(())
     }
 
     pub fn execute(&mut self, request: Request, cfg: &Config) -> Result<Reply> {

@@ -96,6 +96,103 @@ pub(super) fn standalone(rank: &Ranker, word: &Candidate, best: f32) -> f32 {
     bonus.min((best - word.score).max(0.) * 0.9)
 }
 
+// An extra key exactly at a syllable boundary can be an initial. If
+// consuming it preserves the entire proposed correction, ask whether the
+// longer reading is attested before dropping what the user typed.
+pub(super) fn keep_initial(rank: &Ranker, raw: &str, paths: &mut [Candidate]) {
+    let Some((best, rest)) = paths.split_first_mut() else {
+        return;
+    };
+    if best.kind != Kind::Correction || !rank.model.available() {
+        return;
+    }
+    let Some(key) = best.preference_key() else {
+        return;
+    };
+    if rank.preference(raw, &key) != Some(0.) {
+        return;
+    }
+    let Some((text, py)) = key.split_once('\t') else {
+        return;
+    };
+    if !text.chars().all(super::pinyin::is_han) || !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+        return;
+    }
+    let mut typed = raw;
+    let mut index = None;
+    for (i, syl) in py.split(' ').enumerate() {
+        if !typed.starts_with(syl) {
+            if index.is_some() || typed.len() < 2 || typed.as_bytes()[0] == typed.as_bytes()[1] {
+                return;
+            }
+            index = Some(i);
+            typed = &typed[1..];
+        }
+        let Some(next) = typed.strip_prefix(syl) else {
+            return;
+        };
+        typed = next;
+    }
+    let Some(i) = index.filter(|_| typed.is_empty()) else {
+        return;
+    };
+    let Some((offset, _)) = text.char_indices().nth(i) else {
+        return;
+    };
+    let (before, after) = text.split_at(offset);
+    let mut tail = after.chars();
+    let (Some(y), Some(z)) = (tail.next(), tail.next()) else {
+        return;
+    };
+    let mut strongest = None;
+    for choice in rest.iter_mut().take_while(|c| best.score - c.score <= 23.) {
+        if choice.kind != Kind::Abbreviated {
+            continue;
+        }
+        let Some(key) = choice.preference_key() else {
+            continue;
+        };
+        let Some((word, _)) = key.split_once('\t') else {
+            continue;
+        };
+        let Some(insert) = word
+            .strip_prefix(before)
+            .and_then(|s| s.strip_suffix(after))
+        else {
+            continue;
+        };
+        let mut chars = insert.chars();
+        let (Some(x), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        let support = rank.model.observations(gram(x, y, z));
+        if support >= 0.75
+            && rank.preference(raw, &key) == Some(0.)
+            && strongest.as_ref().is_none_or(|(_, n)| support > *n)
+        {
+            strongest = Some((choice, support));
+        }
+    }
+    // One interpretation preserves the initial. Promoting every expansion
+    // can otherwise fill the page with variations of a single character.
+    if let Some((choice, support)) = strongest {
+        choice.score = best.score + support.ln_1p().min(5.);
+    }
+}
+
+pub(super) fn three_characters(rank: &Ranker, word: &Candidate) -> f32 {
+    let mut chars = word.text.chars();
+    let (Some(x), Some(y), Some(z), None) =
+        (chars.next(), chars.next(), chars.next(), chars.next())
+    else {
+        return 0.;
+    };
+    // A common three-character expression may also match four unrelated
+    // initials. A fully typed syllable gives the expression extra evidence.
+    let observed = rank.model.observations(gram(x, y, z));
+    2.8 * (observed / 2.).ln().clamp(0., 4.)
+}
+
 fn candidate(entries: &[Entry<'_>], rank: &Ranker, end: usize, score: f32) -> Candidate {
     let mut text = String::new();
     let mut keys = Vec::with_capacity(entries.len());

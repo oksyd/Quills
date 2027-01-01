@@ -198,15 +198,43 @@ pub fn fuzzy_variants(s: &str, f: &Fuzzy) -> Vec<String> {
     out
 }
 
+/// Inserting or dropping h after a sibilant, or g after n, may leave
+/// another legal spelling. Only consider them as one-key corrections.
+pub(super) fn close_spelling(a: &str, b: &str) -> bool {
+    if a.len().abs_diff(b.len()) != 1 {
+        return false;
+    }
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    let i = short
+        .bytes()
+        .zip(long.bytes())
+        .take_while(|(x, y)| x == y)
+        .count();
+    if i == 0 || long.as_bytes()[i + 1..] != short.as_bytes()[i..] {
+        return false;
+    }
+    match &long.as_bytes()[i - 1..=i] {
+        b"zh" | b"ch" | b"sh" => true,
+        b"ng" if i > 1 => matches!(long.as_bytes()[i - 2], b'a' | b'e' | b'i' | b'o'),
+        _ => false,
+    }
+}
+
 /// Enumerate distinct one-edit spellings and their penalties. The caller can
 /// pass just the suffix after an exact path. Never edit an explicit boundary.
-pub fn corrections(s: &str, mut visit: impl FnMut(&str, f32)) {
+pub fn corrections(s: &str, visit: impl FnMut(&str, f32)) {
+    if s.len() >= 4 {
+        edits(s, visit);
+    }
+}
+
+pub(super) fn edits(s: &str, mut visit: impl FnMut(&str, f32)) {
     const REPEAT: f32 = 5.;
     const EDIT: f32 = 15.;
     const WIDE: f32 = 20.;
 
     // Allow a 24-key word with one extra keystroke.
-    if !(4..=25).contains(&s.len()) || !s.bytes().all(|c| c.is_ascii_lowercase()) {
+    if !(2..=25).contains(&s.len()) || !s.bytes().all(|c| c.is_ascii_lowercase()) {
         return;
     }
     let mut v = String::with_capacity(s.len() + 1);
@@ -290,6 +318,25 @@ mod tests {
             assert!(result.insert(code.to_owned(), cost).is_none(), "{code}");
         });
         result
+    }
+
+    #[test]
+    fn similar_syllables_still_require_a_single_matching_edit() {
+        for (a, b) in [
+            ("mingtian", "mintian"),
+            ("kaishi", "kaisi"),
+            ("baocun", "baochun"),
+        ] {
+            assert!(close_spelling(a, b) && close_spelling(b, a));
+        }
+        for (a, b) in [
+            ("women", "wmen"),
+            ("ning", "nan"),
+            ("ng", "n"),
+            ("gang", "gang"),
+        ] {
+            assert!(!close_spelling(a, b));
+        }
     }
 
     #[test]

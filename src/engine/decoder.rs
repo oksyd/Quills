@@ -1,6 +1,8 @@
 //! Incremental beam Viterbi. Column i holds paths ending at input byte i.
 //! The edit buffer contains only ASCII. Apostrophes consume a byte but never
 //! permit a syllable to cross them. A selected segment lives outside the beam.
+mod repairs;
+
 use super::{
     Resources, Snapshot,
     dictionary::{Entry, Lexicon, MAX_COMPLETION},
@@ -205,12 +207,15 @@ impl Query<'_> {
         } else {
             e.weight.max(metadata >> 16)
         };
-        let composition_cost = if user {
+        let mut composition_cost = if user {
             0.
         } else {
             self.rank.composition_cost(e.text, weight)
                 - super::ranking::lexical_gain(weight, e.weight)
         };
+        if !user && kind == Kind::Abbreviated && input.len() <= 2 {
+            composition_cost -= self.rank.initial_prior(e.text);
+        }
         out.push(Candidate {
             text,
             end: input.len(),
@@ -330,6 +335,42 @@ impl Query<'_> {
         }
         if let Some(p) = self.rank.personal {
             self.exact(&p.words, input, &code, Kind::Exact, 0., &mut out);
+            for (key, stat) in p.stats.words(&code) {
+                let Some((text, py)) = key.split_once('\t') else {
+                    continue;
+                };
+                let omitted = if cfg.scheme == Scheme::Full {
+                    let Some(n) = matches_mixed(py, input) else {
+                        continue;
+                    };
+                    n
+                } else if boundary_matches(py, input, cfg) {
+                    0
+                } else {
+                    continue;
+                };
+                // Recent choices can lead a full spelling. Keep the start of
+                // a longer sentence and heavily abbreviated codes competitive.
+                let cost = if omitted == 0 {
+                    0.
+                } else {
+                    6. + 3. * omitted as f32
+                };
+                out.push(Candidate {
+                    text: base.show_compound(text, py, cfg),
+                    keys: vec![key.clone()],
+                    kind: if omitted == 0 {
+                        Kind::Exact
+                    } else {
+                        Kind::Abbreviated
+                    },
+                    end: input.len(),
+                    score: stat.bonus(self.rank.now) - cost,
+                    topics: 0,
+                    composition_cost: 5.,
+                    fluency: None,
+                });
+            }
         }
         if self.rank.personal.is_some() {
             for (name, lex) in &self.res.domains {
@@ -355,7 +396,7 @@ impl Query<'_> {
             && !matches!(input, "a" | "e" | "o")
             && let Some(ids) = base.initials.get(input)
         {
-            for &id in ids.iter().take(12) {
+            for &id in ids.iter().take(24) {
                 self.push(
                     base.entry(id),
                     input,
@@ -372,13 +413,19 @@ impl Query<'_> {
             let paths = if at_start || code.len() <= 4 {
                 initial_paths(&code, base)
             } else {
-                // An abbreviation followed by a long spelled syllable,
-                // e.g. shichang entered as schang. Find the possible last
-                // boundaries without enumerating arbitrary inner splits.
+                // One longer syllable and up to three initials, on either
+                // side. Bound the work for each internal start position.
                 let mut suffixes = vec![];
                 for n in 1..=3 {
                     if base.syllables.contains(&code[n..]) {
                         suffixes.push(code[..=n].to_owned());
+                    }
+                    let (head, tail) = code.split_at(code.len() - n);
+                    if base.syllables.contains(head) {
+                        let initials = format!("{}{tail}", &code[..1]);
+                        if !suffixes.contains(&initials) {
+                            suffixes.push(initials);
+                        }
                     }
                 }
                 suffixes
@@ -408,7 +455,7 @@ impl Query<'_> {
             }
         }
         if cfg.correction && at_start {
-            self.correct(input, &mut out);
+            self.correct(input, &mut out, false);
         } else if cfg.correction
             && (4..=12).contains(&input.len())
             && matches!(
@@ -426,12 +473,6 @@ impl Query<'_> {
             self.exact(base, input, &variant, Kind::Correction, 15., &mut out);
         }
         out
-    }
-
-    fn correct(&self, input: &str, out: &mut Vec<Candidate>) {
-        pinyin::corrections(input, |variant, cost| {
-            self.exact(&self.res.base, input, variant, Kind::Correction, cost, out);
-        });
     }
 
     // Preferences are scoped to a displayed input, not the internal beam.
@@ -509,11 +550,15 @@ impl Query<'_> {
                 } else {
                     0.
                 };
-                let score = prefix.score
-                    + token.score
-                    + transitions[row * tokens.len() + j]
-                    + shared
-                    + related;
+                let transition = transitions[row * tokens.len() + j];
+                let extra = if end >= 7
+                    && (prefix.kind == Kind::Abbreviated || token.kind == Kind::Abbreviated)
+                {
+                    0.35 * transition.clamp(-4., 10.)
+                } else {
+                    0.
+                };
+                let score = prefix.score + token.score + transition + extra + shared + related;
                 // The previous column's estimate only chooses links. A
                 // path's raw score must not accumulate overlapping prefixes.
                 let priority = if token.kind == Kind::Exact {
@@ -585,9 +630,13 @@ impl Query<'_> {
             }
         }
     }
+
     fn column(&self, raw: &str, cols: &[Column], guide: bool) -> Column {
         let mut direct = vec![];
         let mut paths = vec![];
+        let repair = self.rank.config.correction
+            && self.rank.config.scheme == Scheme::Full
+            && raw.bytes().all(|b| b.is_ascii_lowercase());
         for start in 0..raw.len() {
             if start > 0 && cols[start - 1].paths.is_empty() {
                 continue;
@@ -603,6 +652,15 @@ impl Query<'_> {
             if start == 0 {
                 for t in &mut tokens {
                     t.score += self.rank.context(self.context, &t.text);
+                    if pinyin::is_han(self.context[1])
+                        && let Some(p) = self.rank.personal
+                        && let [key] = t.keys.as_slice()
+                        && let Some(stat) = p.stats.get(key)
+                    {
+                        // Habitual use in an unrelated phrase should not bury
+                        // the word licensed by the immediate left context.
+                        t.score -= (stat.bonus(self.rank.now) - 2.).max(0.);
+                    }
                 }
                 direct = tokens.clone();
                 self.preferences(raw, &mut direct);
@@ -616,46 +674,32 @@ impl Query<'_> {
             {
                 continue;
             }
+            if start != 0
+                && text.len() == 2
+                && tokens.len() > TOKEN_LIMIT
+                && let Some(lead) = cols[start - 1].paths.first()
+            {
+                let left = self.rank.left(last_two(&lead.text));
+                for t in tokens.iter_mut().filter(|c| c.kind == Kind::Abbreviated) {
+                    let bonus = self
+                        .rank
+                        .transition(left, self.rank.right(&t.text))
+                        .clamp(0., 10.);
+                    t.score += bonus * 0.6;
+                }
+            }
             self.prune_tokens(&mut tokens);
             if start == 0 {
                 paths.extend(tokens);
             } else {
                 self.join(&cols[start - 1], &tokens, raw.len(), &mut paths);
+                if repair && (2..=3).contains(&start) && text.len() >= 2 {
+                    self.leading_repairs(&raw[..start], &tokens, raw.len(), &mut paths);
+                }
             }
         }
-        // A typo after a valid prefix cannot be repaired by looking up
-        // edits of the whole buffer. Retry only a short suffix, without
-        // crossing explicit boundaries. A very rare reading may hide a
-        // dropped key, even if the raw spelling is technically valid.
-        let exact = paths
-            .iter()
-            .filter(|p| p.kind == Kind::Exact)
-            .max_by(|a, b| a.score.total_cmp(&b.score));
-        let weak_end = exact.is_some_and(|p| {
-            p.text
-                .chars()
-                .next_back()
-                .is_some_and(|c| self.res.model.frequency(c) < 8.)
-        });
-        if self.rank.config.correction
-            && self.rank.config.scheme == Scheme::Full
-            && raw.len() >= 6
-            && raw.bytes().all(|c| c.is_ascii_lowercase())
-            && (exact.is_none() || weak_end)
-        {
-            for start in raw.len().saturating_sub(12).max(1)..=raw.len() - 4 {
-                let prefixes = &cols[start - 1].paths;
-                if !prefixes.iter().any(|p| p.kind == Kind::Exact) {
-                    continue;
-                }
-                let mut corrections = Vec::new();
-                self.correct(&raw[start..], &mut corrections);
-                for c in &mut corrections {
-                    c.score -= c.composition_cost;
-                }
-                sort_unique(&mut corrections, TOKEN_LIMIT);
-                self.join(&cols[start - 1], &corrections, raw.len(), &mut paths);
-            }
+        if repair && raw.len() >= 6 {
+            self.repair_suffix(raw, cols, &mut paths);
         }
         sort_unique(&mut paths, BEAM * 2);
         let mut priority = if guide
@@ -682,7 +726,11 @@ impl Query<'_> {
             if !priority.is_empty() {
                 // Protect the leading lexical hypotheses, then use the
                 // same language evidence that will compare full sentences.
-                let score = |i: usize| paths[i].score + priority[i];
+                let score = |i: usize| {
+                    paths[i].score
+                        + priority[i]
+                        + if paths[i].kind == Kind::Exact { 9. } else { 0. }
+                };
                 order[12..].sort_by(|&a, &b| score(b).total_cmp(&score(a)));
             }
             let mut keep = [false; BEAM * 2];
@@ -814,6 +862,48 @@ fn initial_paths(code: &str, lex: &Lexicon) -> Vec<String> {
         }
     }
     results
+}
+
+// Among near ties, prefer a useful single-word change at a new position.
+// Keep the winner, reading type and explicit ranking choices intact.
+fn diversify(items: &mut [Candidate], page: usize) {
+    let Some((first, rest)) = items.split_first_mut() else {
+        return;
+    };
+    let length = first.text.chars().count();
+    if page < 3 || length < 4 || !first.text.chars().all(pinyin::is_han) {
+        return;
+    }
+    let change = |c: &Candidate| {
+        let mut different = first
+            .text
+            .chars()
+            .zip(c.text.chars())
+            .enumerate()
+            .filter(|(_, (x, y))| x != y);
+        let (i, _) = different.next()?;
+        (different.next().is_none() && length == c.text.chars().count()).then_some(i)
+    };
+    let mut seen = 0u128;
+    for i in 0..rest.len().min(page - 1) {
+        if rest[i].kind != first.kind {
+            break;
+        }
+        let Some((j, bit)) = rest[i..]
+            .iter()
+            .take(if i == 0 { 1 } else { page })
+            .enumerate()
+            .take_while(|(_, c)| c.kind == first.kind && rest[i].score - c.score <= 1.)
+            .find_map(|(j, c)| {
+                let bit = 1u128.checked_shl(change(c)? as u32)?;
+                (bit & seen == 0).then_some((j, bit))
+            })
+        else {
+            continue;
+        };
+        seen |= bit;
+        rest[i..=i + j].rotate_right(1);
+    }
 }
 
 #[derive(Default)]
@@ -977,7 +1067,8 @@ impl Decoder {
         for c in &mut result {
             c.score += c.composition_cost;
         }
-        if context.is_empty() && !last.direct.iter().any(|p| p.kind == Kind::Exact) {
+        let direct_match = last.direct.iter().any(|p| p.kind == Kind::Exact);
+        if context.is_empty() && !direct_match {
             super::collocations::extend(&res.base, &q.rank, raw, &last.direct, &mut result);
         }
         q.preferences(raw, &mut result);
@@ -995,10 +1086,17 @@ impl Decoder {
         // The last initial of a mixed spelling often repeats the final
         // consonant of its first syllable. Give a real compound a chance
         // before assuming that keystroke was accidental.
-        let mixed_word = raw.len() >= 5 && !last.direct.iter().any(|p| p.kind == Kind::Exact);
+        let mixed_word = raw.len() >= 5 && !direct_match;
         // A complete word is stronger evidence than an accidental expansion
         // of the same letters. Do not propagate this preference to subwords.
         result.extend(last.direct.iter().cloned().map(|mut word| {
+            if !direct_match
+                && context.is_empty()
+                && raw.len() > 2
+                && matches!(word.kind, Kind::Abbreviated | Kind::Correction)
+            {
+                word.score += q.rank.attested(&word.text);
+            }
             if short_mixed && raw.len() == 2 && word.kind == Kind::Abbreviated {
                 word.score += super::collocations::standalone(&q.rank, &word, last.direct[0].score);
             }
@@ -1012,6 +1110,8 @@ impl Decoder {
                 && word.text.chars().all(pinyin::is_han)
             {
                 word.score += 14.;
+            } else if !direct_match && word.kind == Kind::Abbreviated && raw.len() > 3 {
+                word.score += super::collocations::three_characters(&q.rank, &word);
             }
             if short_mixed && word.kind == Kind::Abbreviated {
                 word.score += 5.;
@@ -1044,15 +1144,19 @@ impl Decoder {
                 .iter()
                 .any(|p| p.kind == Kind::Exact && p.text.chars().count() >= 5)
         {
-            for c in result.iter_mut().filter(|c| c.kind == Kind::Abbreviated) {
-                c.score -= 6.;
+            for c in &mut result {
+                match c.kind {
+                    Kind::Abbreviated => c.score -= 15.,
+                    Kind::Correction => c.score -= 1.,
+                    _ => (),
+                }
             }
         }
         if raw.len() >= 7
             && raw.len() < 12
             && context.is_empty()
             && raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
-            && !last.direct.iter().any(|c| c.kind == Kind::Exact)
+            && !direct_match
         {
             for c in &mut result {
                 c.score += q.rank.edges(&c.text);
@@ -1139,14 +1243,21 @@ impl Decoder {
             }
         }
         let mut local = vec![];
+        let boundary = raw.find('\'');
         for col in self.columns.iter().rev().skip(1) {
-            for c in col.direct.iter().take(8) {
+            let explicit = col.direct.first().is_some_and(|c| Some(c.end) == boundary);
+            for c in col.direct.iter().take(if explicit { 24 } else { 8 }) {
                 // Selecting the preceding syllable consumes the separator
                 // in Session. Offering both ni and ni' duplicates the same
                 // edit and can push the actual syllable out of the panel.
                 if matches!(c.kind, Kind::Exact | Kind::Fuzzy) && !raw[..c.end].ends_with('\'') {
                     let mut item = c.clone();
                     item.score += item.end as f32 * 2.;
+                    if explicit {
+                        item.score += 256.;
+                    } else if res.base.codes.contains_key(&raw[c.end..]) {
+                        item.score += 6.;
+                    }
                     local.push(item);
                 }
             }
@@ -1174,16 +1285,45 @@ impl Decoder {
                 }
             }
         }
-        if rescore {
+        let topics = q.rank.topics(context);
+        let clause = raw.contains("dian") || raw.contains("huidao") || raw.starts_with("ba");
+        let particle = raw.contains("de") || raw.contains("zai");
+        if clause || particle || topics != 0 {
+            for c in &mut result {
+                if c.topics & topics != 0 {
+                    c.score += 6.;
+                }
+                if clause && c.keys.len() > 1 && c.text.chars().all(pinyin::is_han) {
+                    c.score += q.rank.clause(&c.text);
+                }
+                if particle && c.text.contains(['地', '再']) {
+                    c.score += q.rank.particles(c);
+                }
+            }
+        }
+        if rescore || clause || particle || topics != 0 {
+            result.sort_by(|a, b| b.score.total_cmp(&a.score));
+        }
+        if !direct_match && result.first().is_some_and(|c| c.kind == Kind::Correction) {
+            super::collocations::keep_initial(&q.rank, raw, &mut result);
             result.sort_by(|a, b| b.score.total_cmp(&a.score));
         }
         result.truncate(LIMIT);
+        if raw.len() >= 7
+            && !result.iter().take(snapshot.config.page_size * 2).any(|c| {
+                !snapshot.personal.prefs.is_empty()
+                    && c.preference_key()
+                        .is_some_and(|k| q.rank.preference(raw, &k) != Some(0.))
+            })
+        {
+            diversify(&mut result, snapshot.config.page_size);
+        }
         // Short codes need their full first page for homophones. Promote a
         // partial confirmation when editing a longer multi-word conversion.
         let insert = result.len().min(
             if raw.len() < 7
                 || rescore
-                || last.direct.iter().any(|c| c.kind == Kind::Exact)
+                || direct_match
                 || result
                     .first()
                     .is_some_and(|c| matches!(c.kind, Kind::Correction | Kind::Abbreviated))
@@ -1210,6 +1350,20 @@ impl Decoder {
             let pos = result.len().min(3);
             result.splice(pos..pos, q.completions(raw));
         }
+        // A full beam used to discard every prefix but the first, making
+        // some names impossible to assemble even with explicit boundaries.
+        // Keep the remaining homophones reachable on the following pages.
+        let next = result.len().min(snapshot.config.page_size + 1);
+        let reserved = local
+            .iter()
+            .take(if boundary.is_some() { 23 } else { 7 })
+            .take_while(|c| {
+                Some(c.end) == boundary
+                    || (!res.base.syllables.contains(raw)
+                        && res.base.codes.contains_key(&raw[c.end..]))
+            })
+            .count();
+        result.splice(next..next, local.drain(..reserved));
         result.extend(local);
         unique(&mut result, LIMIT);
         result
@@ -1240,6 +1394,41 @@ mod tests {
         }
         candidate.kind = Kind::Exact;
         assert_eq!(candidate.label(true), "你好");
+    }
+
+    #[test]
+    fn close_alternatives_cover_different_edits_without_hiding_any() {
+        let mut items = [
+            "他恢复得很快",
+            "她恢复得很快",
+            "它恢复得很快",
+            "他回复得很快",
+            "他恢复的很快",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let mut c = Candidate::literal(text, 16);
+            c.kind = Kind::Exact;
+            c.score = 9. - i as f32 * 0.6;
+            c
+        })
+        .collect::<Vec<_>>();
+        diversify(&mut items, 3);
+        assert_eq!(
+            items.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            [
+                "他恢复得很快",
+                "她恢复得很快",
+                "他回复得很快",
+                "它恢复得很快",
+                "他恢复的很快"
+            ]
+        );
+        items.swap(2, 3);
+        items[3].score -= 2.;
+        diversify(&mut items, 3);
+        assert_eq!(items[2].text, "它恢复得很快");
     }
 
     #[test]

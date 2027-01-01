@@ -31,22 +31,20 @@ type Attachments = HashMap<String, Value>;
 type Contexts = Arc<RwLock<Vec<(String, Weak<Mutex<Context>>)>>>;
 
 fn text(s: &str) -> Value {
-    styled_text(s, 0)
+    styled_text(s, 0..0)
 }
 
-fn styled_text(s: &str, pending: usize) -> Value {
+fn styled_text(s: &str, pending: std::ops::Range<usize>) -> Value {
     let mut attrs = Vec::<Value>::new();
-    if pending > 0 {
-        // IBusAttribute uses character offsets. Underline the pending input,
-        // leaving earlier confirmed text visually distinct.
-        let end = s.chars().count();
+    if !pending.is_empty() {
+        // IBusAttribute uses character offsets, including during word edits.
         attrs.push(Variant::from((
             "IBusAttribute",
             Attachments::new(),
             1u32, // IBUS_ATTR_TYPE_UNDERLINE
             1u32, // IBUS_ATTR_UNDERLINE_SINGLE
-            end.saturating_sub(pending) as u32,
-            end as u32,
+            pending.start as u32,
+            pending.end as u32,
         )));
     }
     let attrs = Variant::from(("IBusAttrList", Attachments::new(), attrs));
@@ -210,7 +208,7 @@ impl Context {
                 ENGINE,
                 "UpdatePreeditText",
                 &(
-                    styled_text(&preedit, s.pending_chars()),
+                    styled_text(&preedit, s.pending_range()),
                     cursor as u32,
                     s.composing(),
                     0u32,

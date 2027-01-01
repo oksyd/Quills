@@ -497,6 +497,10 @@ async fn check_controls(check: Check) -> Result<()> {
         keys(&["key", "Escape"])?;
         keys(&["key", "n", "i", "h", "a", "o", "space"])?;
         wait_page(&bus, &["你好", "Clear"]).await?;
+        // Use Xvfb's right Shift keycode. xdotool sends both Shifts for "Shift_R".
+        keys(&["key", "n", "i", "Shift_L", "space", "g", "o", "62"])?;
+        keys(&["key", "n", "i", "space"])?;
+        wait_page(&bus, &["你好ni go你"]).await?;
         tab_to(&bus, &keys, "Clear").await?;
         keys(&["key", "Return"])?;
         tab_to(&bus, &keys, "Hide practice").await?;

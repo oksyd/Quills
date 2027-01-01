@@ -6,7 +6,7 @@ use crate::{
     engine::{
         Resources, Snapshot,
         dictionary::Lexicon,
-        learning::{CandidateEdit, Preference, Stat, preference_key},
+        learning::{CandidateEdit, JOINED, Preference, Stat, preference_key},
     },
     paths::{self, AppPaths},
     storage::{Pref, Record, Reply, Request, Scope, database::Database},
@@ -210,7 +210,8 @@ impl Service {
             self.pause();
             return;
         }
-        Arc::make_mut(&mut snap.personal).learn(&keys, now);
+        let cfg = snap.config.clone();
+        Arc::make_mut(&mut snap.personal).learn(&keys, now, &cfg);
     }
     fn pause(&self) {
         self.0.writable.store(false, Ordering::Relaxed);
@@ -452,6 +453,7 @@ fn save_candidate(
     // Only the writer changes preferences. Build the replacement outside
     // the view lock and preserve confirmations that arrive during disk I/O.
     let mut prefs = snap.personal.prefs.clone();
+    let mut restored = None;
     let forgotten = match edit {
         CandidateEdit::Rank(change) => {
             let scheme = change.scheme.name();
@@ -479,6 +481,16 @@ fn save_candidate(
             let count = db.forget(&key)?;
             Some((key, count))
         }
+        CandidateEdit::RestoreWord(key, stat) => {
+            ensure!(
+                key.starts_with(JOINED) && snap.config.learning,
+                tr!("Could not save the change")
+            );
+            pending.flush(Some(db))?;
+            db.restore_word(&key, stat)?;
+            restored = Some((key, stat));
+            None
+        }
     };
     let revision = {
         let mut current = service.0.view.write();
@@ -486,6 +498,13 @@ fn save_candidate(
         personal.prefs = prefs;
         if let Some((key, count)) = forgotten {
             personal.stats.forget(&key, count);
+        }
+        if let Some((key, mut stat)) = restored {
+            if let Some(new) = personal.stats.get(&key) {
+                stat.count = stat.count.saturating_add(new.count);
+                stat.last = stat.last.max(new.last);
+            }
+            personal.stats.set(key, stat, &snap.config);
         }
         current.revision = current.revision.wrapping_add(1);
         current.revision
@@ -694,7 +713,13 @@ fn manage(
         if !refresh_personal {
             snap.personal = current.personal.clone();
         } else if !reset_stats {
-            Arc::make_mut(&mut snap.personal).stats = current.personal.stats.clone();
+            let mut stats = current.personal.stats.clone();
+            if current.config.scheme != snap.config.scheme
+                || current.config.keymap != snap.config.keymap
+            {
+                stats.reindex(&snap.config);
+            }
+            Arc::make_mut(&mut snap.personal).stats = stats;
         }
         *current = snap;
     }
@@ -792,6 +817,54 @@ mod tests {
         let action = s.handle(Key::Space, 0, 10000, &snap);
         assert_eq!(action.commit.as_deref(), Some("你好"));
         service.learn(action.learned, 10, snap.personal.generation);
+    }
+
+    #[tokio::test]
+    async fn assembled_words_follow_learning_across_restart_forget_undo_and_clear() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let paths = paths::fixture(tmp.path());
+        let (service, writer) = Service::start(paths.clone())?;
+        let word = "joined\t星芽\txing ya";
+        let generation = service.view().personal.generation;
+        service.learn(vec![word.into()], 10, generation);
+        service.stop(writer)?;
+        let (service, writer) = Service::start(paths.clone())?;
+        let snap = service.view();
+        assert_eq!(snap.personal.words.len(), 0);
+        let mut s = Session::new(&snap);
+        for c in "xingya".chars() {
+            assert!(s.handle(Key::Char(c), 0, 11000, &snap).handled);
+        }
+        assert_eq!(s.candidates[0].text, "星芽");
+        for undo in [false, true] {
+            let view = service.view();
+            s.handle(Key::Menu(None), 0, 11000, &view);
+            if undo {
+                s.handle(Key::End, 0, 11000, &view);
+            }
+            let key = if undo { Key::Enter } else { Key::Char('4') };
+            let change = *s.handle(key, 0, 11000, &view).edit.unwrap();
+            service.edit(&change, generation)?.await??;
+            assert!(s.edit_finished(s.version, change, true, &service.view(), 11));
+            assert_eq!(s.candidates[0].text == "星芽", undo);
+            assert_eq!(service.view().personal.stats.get(word).is_some(), undo);
+        }
+        assert_eq!(
+            service.view().personal.stats[word],
+            Stat { count: 1, last: 10 }
+        );
+        service
+            .request(Request::Clear {
+                scope: Scope::Learning,
+            })
+            .await?;
+        s.update(&service.view());
+        assert!(!s.composing());
+        assert!(service.view().personal.stats.is_empty());
+        service.stop(writer)?;
+        let db = Database::open(&paths)?;
+        assert!(db.personal(&Config::default())?.stats.is_empty());
+        Ok(())
     }
 
     #[tokio::test]

@@ -132,6 +132,113 @@ async fn next_choices(stream: &mut zbus::proxy::SignalStream<'_>) -> Result<Vec<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires private IBus and D-Bus daemons"]
+async fn revise_a_middle_word_in_the_native_lookup_table() -> Result<()> {
+    let rig = launch(false).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let key = |symbol| process(&rig.bus, &rig.ctx, symbol);
+    for &ch in b"wojiaotaguolai" {
+        assert!(key(ch.into()).await?);
+    }
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    let mut updates = ctx.receive_signal("UpdateLookupTable").await?;
+    let handled: bool = ctx
+        .call("ProcessKeyEvent", &(0xff51u32, 0u32, 1u32))
+        .await?;
+    assert!(handled);
+    assert_eq!(next_choices(&mut updates).await?[0], "过来");
+    let mut preedits = ctx.receive_signal("UpdatePreeditText").await?;
+    assert!(key(0xff51).await?);
+    let choices = next_choices(&mut updates).await?;
+    let other = choices
+        .iter()
+        .take(5)
+        .position(|s| s == "她")
+        .context("missing homophone")?;
+    let update = timeout(Duration::from_secs(3), preedits.next())
+        .await?
+        .context("missing preedit")?;
+    let body = update.body();
+    let (Variant::Structure(text), 3, true) = body.deserialize::<(Variant<'_>, u32, bool)>()?
+    else {
+        anyhow::bail!("expected the cursor after the third character")
+    };
+    assert_eq!(text.fields()[2], Variant::from("我叫他过来"));
+    let Variant::Variant(attrs) = &text.fields()[3] else {
+        anyhow::bail!("missing text attributes")
+    };
+    let Variant::Structure(list) = attrs.as_ref() else {
+        anyhow::bail!("missing attribute list")
+    };
+    let Variant::Array(items) = &list.fields()[2] else {
+        anyhow::bail!("missing attribute array")
+    };
+    let [Variant::Variant(attr)] = items.inner() else {
+        anyhow::bail!("expected a single underline")
+    };
+    let Variant::Structure(underline) = attr.as_ref() else {
+        anyhow::bail!("missing underline")
+    };
+    assert_eq!(
+        &underline.fields()[2..],
+        &[
+            Variant::U32(1),
+            Variant::U32(1),
+            Variant::U32(2),
+            Variant::U32(3)
+        ]
+    );
+    assert!(key(b'1' as u32 + other as u32).await?);
+    expect_commit(&rig.ctx, &mut stream, "我叫她过来").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn learn_a_compound_only_after_two_commits_in_the_same_field() -> Result<()> {
+    timeout(Duration::from_secs(20), exercise_compound()).await?
+}
+
+async fn exercise_compound() -> Result<()> {
+    let rig = launch(true).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let key = |symbol| process(&rig.bus, &rig.ctx, symbol);
+    for _ in 0..2 {
+        for &ch in b"xing'y" {
+            assert!(key(ch.into()).await?);
+        }
+        let mut updates = ctx.receive_signal("UpdateLookupTable").await?;
+        assert!(key(b'a'.into()).await?);
+        let mut stream = zbus::MessageStream::from(&rig.bus);
+        for part in ["星", "芽"] {
+            let choices = next_choices(&mut updates).await?;
+            assert_ne!(choices[0], "星芽");
+            let index = choices
+                .iter()
+                .position(|s| s == part)
+                .context("missing part")?;
+            // Use the default five-item pages, as on a compact keyboard.
+            for _ in 0..index / 5 {
+                assert!(key(b'='.into()).await?);
+                next_choices(&mut updates).await?;
+            }
+            assert!(key(b'1' as u32 + (index % 5) as u32).await?);
+        }
+        expect_commit(&rig.ctx, &mut stream, "星芽").await?;
+    }
+    for private in [false, true, false] {
+        field(&rig.bus, &rig.ctx, 0, if private { 1 << 11 } else { 0 }).await?;
+        for &ch in b"xingy" {
+            assert!(key(ch.into()).await?);
+        }
+        let mut updates = ctx.receive_signal("UpdateLookupTable").await?;
+        assert!(key(b'a'.into()).await?);
+        assert_eq!(next_choices(&mut updates).await?[0] == "星芽", !private);
+        assert!(key(0xff1b).await?);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
 async fn candidate_actions_in_the_native_lookup_table() -> Result<()> {
     timeout(Duration::from_secs(20), exercise_candidate_actions()).await?
 }
@@ -213,11 +320,18 @@ async fn input_mode_indicator_follows_shift_and_menu_activation() -> Result<()> 
     let mut updates = ctx.receive_signal("UpdateProperty").await?;
     for (symbol, checked) in [("英", 0u32), ("翎", 1)] {
         if checked == 0 {
-            for state in [0u32, 1 << 30] {
-                let _: bool = ctx
+            for &c in b"nihao" {
+                assert!(process(&rig.bus, &rig.ctx, c.into()).await?);
+            }
+            let mut stream = zbus::MessageStream::from(&rig.bus);
+            for state in [0u32, (1 << 30) | 1] {
+                let handled: bool = ctx
                     .call("ProcessKeyEvent", &(0xffe1u32, 0u32, state))
                     .await?;
+                assert_eq!(handled, state != 0);
             }
+            expect_commit(&rig.ctx, &mut stream, "nihao").await?;
+            assert!(!process(&rig.bus, &rig.ctx, b'a'.into()).await?);
         } else {
             let (): () = ctx
                 .call("PropertyActivate", &("InputMode", checked))

@@ -1074,8 +1074,8 @@ msgid "Learn frequently used words"
 msgstr "自动学习常用词"
 
 msgctxt "PrivacyPage"
-msgid "Learn from confirmed selections. Practice never contributes."
-msgstr "只学习确认上屏的词条，练习内容不参与学习。"
+msgid "Learn confirmed choices and repeated word combinations. Excludes practice."
+msgstr "记住确认上屏的选词和重复组出的新词，练习时不学习。"
 
 msgctxt "PrivacyPage"
 msgid "Off"

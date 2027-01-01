@@ -1,4 +1,6 @@
+mod adaptation;
 mod menu;
+mod revision;
 
 use super::{
     Snapshot,
@@ -85,6 +87,7 @@ pub struct Session {
     paging_period: bool,
     after_han: bool,
     context: String,
+    recent: adaptation::Recent,
     locked: Vec<Locked>,
     input: String,
     conversion: Conversion,
@@ -92,7 +95,8 @@ pub struct Session {
     pub candidates: Vec<Candidate>,
     pub highlight: usize,
     pub menu: Option<CandidateMenu>,
-    undo: Option<Box<RankChange>>,
+    revision: Option<revision::Revision>,
+    undo: Option<Box<CandidateEdit>>,
     saving: bool,
     pub hint: Option<&'static str>,
     pub read_only: bool,
@@ -121,6 +125,7 @@ impl Session {
             paging_period: false,
             after_han: false,
             context: String::new(),
+            recent: Default::default(),
             locked: vec![],
             input: String::new(),
             conversion: Conversion::Pinyin,
@@ -128,6 +133,7 @@ impl Session {
             candidates: vec![],
             highlight: 0,
             menu: None,
+            revision: None,
             undo: None,
             saving: false,
             hint: None,
@@ -155,6 +161,10 @@ impl Session {
     /// The host may attach the application ID to an already focused context.
     /// Don't drop its first keystrokes while the host negotiates capabilities.
     pub fn identify(&mut self, app: Option<String>, remembered: Option<Mode>) {
+        if self.app != app {
+            self.recent = Default::default();
+            self.set_context("");
+        }
         self.app = app;
         let cfg = &self.snapshot.config;
         self.remembered = remembered.filter(|_| self.app.is_some() && cfg.remember);
@@ -178,10 +188,12 @@ impl Session {
         self.last_digit = false;
         self.after_han = false;
         self.context.clear();
+        self.recent = Default::default();
     }
 
     fn cancel(&mut self) {
         self.invalidate_choices();
+        self.revision = None;
         self.paging_period = false;
         self.locked.clear();
         self.input.clear();
@@ -243,13 +255,24 @@ impl Session {
     }
     pub fn preedit(&self) -> (String, usize) {
         let mut s = self.selected();
+        if let Some(edit) = &self.revision {
+            edit.preview(&mut s, &self.candidates[self.highlight]);
+            return (s, self.pending_range().end);
+        }
         let pos = s.chars().count() + self.cursor;
         s.push_str(&self.input);
         (s, pos)
     }
-    pub fn pending_chars(&self) -> usize {
-        // Only ASCII keystrokes enter the editable buffer.
-        self.input.len()
+    pub fn pending_range(&self) -> std::ops::Range<usize> {
+        let prefix = self
+            .locked
+            .iter()
+            .map(|l| l.choice.text.chars().count())
+            .sum::<usize>();
+        if let Some(edit) = &self.revision {
+            return edit.range(prefix);
+        }
+        prefix..prefix + self.input.len()
     }
     pub fn page_size(&self) -> usize {
         self.snapshot.config.page_size
@@ -270,6 +293,14 @@ impl Session {
         self.saving = false;
     }
 
+    fn conversion_snapshot(&self) -> Snapshot {
+        let mut snap = self.snapshot.clone();
+        if self.traditional != snap.config.traditional {
+            Arc::make_mut(&mut snap.config).traditional = self.traditional;
+        }
+        snap
+    }
+
     fn refresh(&mut self, now: u64) {
         self.invalidate_choices();
         if self.conversion == Conversion::Literal && !self.input.is_empty() {
@@ -282,10 +313,7 @@ impl Session {
         } else {
             self.selected()
         };
-        let mut snap = self.snapshot.clone();
-        if self.traditional != snap.config.traditional {
-            Arc::make_mut(&mut snap.config).traditional = self.traditional;
-        }
+        let snap = self.conversion_snapshot();
         let private = self.private();
         let (candidates, protected) =
             self.decoder
@@ -296,6 +324,7 @@ impl Session {
             Conversion::Pinyin
         };
         self.candidates = candidates;
+        self.adapt(&prefix);
     }
 
     fn insert(&mut self, c: char, now: u64) -> Action {
@@ -316,11 +345,7 @@ impl Session {
         self.after_han = text.chars().next_back().is_some_and(super::pinyin::is_han);
         let mut action = Action::submit(text);
         if learn && self.snapshot.config.learning && self.personal_writable() {
-            action.learned = self
-                .locked
-                .iter()
-                .flat_map(|s| s.choice.keys.iter().map(ToString::to_string))
-                .collect();
+            action.learned = self.confirmed_words();
         }
         self.cancel();
         action
@@ -338,6 +363,9 @@ impl Session {
             }
             return Action::consumed();
         };
+        if let Some(edit) = self.revision.take() {
+            return self.confirm_choice(edit.finish(choice, self.input.len()), tail, now);
+        }
         if (!tail.is_empty() && choice.end != self.input.len())
             || (choice.kind == Kind::Completion && !explicit)
         {
@@ -430,28 +458,32 @@ impl Session {
         let now = millis / 1000;
         let shift = self.shift.take();
         let active = self.composing();
-        let paging_period = !matches!(key, Key::ShiftDown | Key::ShiftUp)
-            && std::mem::take(&mut self.paging_period);
-        if active && let Some(action) = self.menu_key(key, mods, now) {
+        let is_shift = matches!(key, Key::ShiftDown | Key::ShiftUp);
+        let paging_period = !is_shift && std::mem::take(&mut self.paging_period);
+        if active
+            && !is_shift
+            && self.revision.is_none()
+            && let Some(action) = self.menu_key(key, mods, now)
+        {
             return action;
         }
         // Keep the displayed numbering if the user has already navigated
         // away by the time a background write finishes.
-        if self.saving && !matches!(key, Key::ShiftDown | Key::ShiftUp) {
+        if self.saving && !is_shift {
             self.saving = false;
             self.hint = None;
         }
         let combo = match key {
             Key::ShiftDown => {
-                if !active && mods & !1 == 0 && shift.is_none() {
-                    self.shift = Some(millis);
+                // GTK on XWayland can replay an unhandled press. Keep the
+                // first timestamp so a replay cannot shorten a long hold.
+                if mods == 0 || (mods == 1 && shift.is_none()) {
+                    self.shift = Some(shift.unwrap_or(millis));
                 }
                 return Action::default();
             }
             Key::ShiftUp
-                if !active
-                    && mods & !1 == 0
-                    && shift.is_some_and(|t| millis.saturating_sub(t) <= 300) =>
+                if mods & !1 == 0 && shift.is_some_and(|t| millis.saturating_sub(t) <= 300) =>
             {
                 Some((0, ShortcutKey::Shift))
             }
@@ -489,6 +521,7 @@ impl Session {
                         // A letter immediately after the first period distinguishes
                         // a domain like example.com from a candidate selection.
                         self.paging_period = c == '.'
+                            && self.revision.is_none()
                             && self.snapshot.config.technical
                             && self.highlight == 0
                             && self.cursor == self.input.len()
@@ -496,13 +529,19 @@ impl Session {
                         return self.turn_page(true);
                     }
                 }
-            } else if let Some((name, _)) = map.iter().find(|(action, value)| {
-                !matches!(action.as_str(), "page_up" | "page_down")
+            }
+            if let Some((name, _)) = map.iter().find(|(action, value)| {
+                (!active || action.as_str() == "mode")
+                    && !matches!(action.as_str(), "page_up" | "page_down")
                     && config::shortcut(value) == Some(binding)
             }) {
                 let name = name.clone();
+                // Switching languages keeps confirmed words and inserts the
+                // remaining spelling verbatim, even during a candidate preview.
+                let commit = active.then(|| self.selected() + &self.input);
                 self.toggle(&name);
                 return Action {
+                    commit,
                     mode_changed: true,
                     ..Action::consumed()
                 };
@@ -518,7 +557,10 @@ impl Session {
         if mods & !1 != 0 || self.mode == Mode::English {
             return Action::default();
         }
-        let technical = self.snapshot.config.technical;
+        if active && let Some(action) = self.revision_key(key, mods, now) {
+            return action;
+        }
+        let technical = self.snapshot.config.technical && self.revision.is_none();
         if let Key::Char(c) = key {
             if self.conversion != Conversion::Pinyin && c.is_ascii_graphic() {
                 return self.insert(c, now);
@@ -570,6 +612,7 @@ impl Session {
                 return self.insert(c, now);
             }
             if active
+                && self.revision.is_none()
                 && (c == '\''
                     || (c == ';'
                         && matches!(
@@ -599,7 +642,9 @@ impl Session {
             return Action::default();
         }
         let n = self.candidates.len();
-        self.hint = None;
+        if self.revision.is_none() {
+            self.hint = None;
+        }
         match key {
             Key::Space if self.conversion != Conversion::Pinyin && self.candidates.is_empty() => {
                 return self.finish(self.selected() + &self.input, " ", false);
@@ -645,7 +690,9 @@ impl Session {
     }
 
     fn turn_page(&mut self, next: bool) -> Action {
-        self.hint = None;
+        if self.revision.is_none() {
+            self.hint = None;
+        }
         let n = self.candidates.len();
         if next {
             if (self.page() + 1) * self.page_size() < n {
@@ -1133,6 +1180,128 @@ mod tests {
         assert_eq!(s.mode, Mode::Chinese);
     }
     #[test]
+    fn tapping_shift_commits_pending_spelling_once_and_switches_to_english() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        for raw in ["nihao", "nihhao", "ti'an", "rUsT", "v1.33.4+k3s1"] {
+            type_in(&mut s, raw);
+            key(&mut s, Key::Down);
+            key(&mut s, Key::Left);
+            let before = s.preedit();
+            let press = s.handle(Key::ShiftDown, 0, 1000, &snap);
+            assert!(press.commit.is_none() && !press.mode_changed);
+            assert_eq!(s.preedit(), before);
+            let release = s.handle(Key::ShiftUp, 1, 1070, &snap);
+            assert_eq!(release.commit.as_deref(), Some(raw));
+            assert!(release.handled && release.mode_changed && release.learned.is_empty());
+            assert_eq!(s.mode, Mode::English);
+            assert!(!s.composing() && s.candidates.is_empty());
+            assert!(!key(&mut s, Key::ShiftUp).handled);
+            assert!(!key(&mut s, Key::Char('z')).handled);
+            assert!(!key(&mut s, Key::Space).handled);
+            key(&mut s, Key::ShiftDown);
+            let back = key(&mut s, Key::ShiftUp);
+            assert!(back.mode_changed && back.commit.is_none());
+            assert_eq!(s.mode, Mode::Chinese);
+        }
+    }
+
+    #[test]
+    fn replayed_shift_events_keep_the_original_duration_and_commit_once() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        type_in(&mut s, "nihao");
+        s.handle(Key::ShiftDown, 0, 100, &snap);
+        s.handle(Key::ShiftDown, 0, 500, &snap);
+        assert!(!s.handle(Key::ShiftUp, 1, 550, &snap).handled);
+        assert_eq!(s.preedit().0, "nihao");
+        for (commit, mode) in [(Some("nihao"), Mode::English), (None, Mode::Chinese)] {
+            s.handle(Key::ShiftDown, 0, 600, &snap);
+            s.handle(Key::ShiftDown, 0, 601, &snap);
+            let tap = s.handle(Key::ShiftUp, 1, 650, &snap);
+            assert!(tap.mode_changed);
+            assert_eq!(tap.commit.as_deref(), commit);
+            let replay = s.handle(Key::ShiftUp, 1, 651, &snap);
+            assert!(!replay.handled && replay.commit.is_none());
+            assert_eq!(s.mode, mode);
+        }
+    }
+
+    #[test]
+    fn shift_keeps_the_confirmed_prefix_and_the_unconverted_suffix() {
+        let mut s = Session::new(&fixture());
+        type_in(&mut s, "woqubasha");
+        let i = first(&s).iter().position(|&v| v == "我去").unwrap();
+        assert!(key(&mut s, Key::Click(i)).commit.is_none());
+        key(&mut s, Key::ShiftDown);
+        let action = key(&mut s, Key::ShiftUp);
+        assert_eq!(action.commit.as_deref(), Some("我去basha"));
+        assert!(action.learned.is_empty());
+        assert_eq!(s.mode, Mode::English);
+        assert!(!s.composing());
+    }
+
+    #[test]
+    fn shift_tap_does_not_apply_a_menu_action_or_word_preview() {
+        let snap = fixture();
+        for opener in [Key::Menu(None), Key::Left] {
+            let mut s = Session::new(&snap);
+            type_in(&mut s, "wojiaotaguolai");
+            key(&mut s, Key::ShiftDown);
+            assert!(s.handle(opener, 1, 2020, &snap).handled);
+            assert!(!s.handle(Key::ShiftUp, 1, 2050, &snap).handled);
+            assert!(s.menu.is_some() || s.revision.is_some());
+            key(&mut s, Key::Down);
+            key(&mut s, Key::ShiftDown);
+            let action = key(&mut s, Key::ShiftUp);
+            assert_eq!(action.commit.as_deref(), Some("wojiaotaguolai"));
+            assert!(action.edit.is_none() && action.learned.is_empty());
+            assert!(s.menu.is_none() && s.revision.is_none());
+            assert_eq!(s.mode, Mode::English);
+        }
+    }
+
+    #[test]
+    fn shift_chords_holds_and_focus_changes_cannot_submit_pending_input() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        type_in(&mut s, "ni");
+        for (key, mods) in [(Key::Char('H'), 1), (Key::Char('V'), 3), (Key::Other, 1)] {
+            s.handle(Key::ShiftDown, 0, 100, &snap);
+            s.handle(key, mods, 120, &snap);
+            assert!(!s.handle(Key::ShiftUp, 1, 140, &snap).handled);
+        }
+        s.handle(Key::ShiftDown, 0, 200, &snap);
+        assert!(!s.handle(Key::ShiftUp, 0, 700, &snap).handled);
+        assert_eq!(s.preedit().0, "niH");
+        assert_eq!(s.mode, Mode::Chinese);
+
+        key(&mut s, Key::ShiftDown);
+        s.blur();
+        s.focus(None, None, &snap);
+        assert!(!key(&mut s, Key::ShiftUp).handled);
+        assert_eq!(s.mode, Mode::Chinese);
+        assert!(!s.composing());
+    }
+
+    #[test]
+    fn pending_input_respects_the_configured_mode_shortcut() {
+        let mut snap = fixture();
+        let shortcuts = &mut Arc::make_mut(&mut snap.config).shortcuts;
+        shortcuts.insert("mode".into(), "Ctrl+Space".into());
+        shortcuts.insert("traditional".into(), "Shift".into());
+        let mut s = Session::new(&snap);
+        type_in(&mut s, "nihao");
+        key(&mut s, Key::ShiftDown);
+        assert!(!key(&mut s, Key::ShiftUp).handled);
+        assert!(!s.traditional && s.composing());
+        let action = s.handle(Key::Space, 2, 2050, &snap);
+        assert_eq!(action.commit.as_deref(), Some("nihao"));
+        assert!(action.mode_changed && action.learned.is_empty());
+        assert_eq!(s.mode, Mode::English);
+    }
+
+    #[test]
     fn privacy_focus_shift() {
         let mut s = Session::new(&fixture());
         type_in(&mut s, "NiHao");
@@ -1245,7 +1414,7 @@ mod tests {
     fn forgetting_usage_waits_for_the_writer_and_keeps_the_word() {
         let mut snap = fixture();
         let word = "你\tni";
-        Arc::make_mut(&mut snap.personal).learn(&[word.into()], 1);
+        Arc::make_mut(&mut snap.personal).learn(&[word.into()], 1, &snap.config);
         let mut s = Session::new(&snap);
         type_in(&mut s, "ni");
         let forget = |s: &mut Session| {
@@ -1267,6 +1436,320 @@ mod tests {
         assert_eq!(s.menu.as_ref().unwrap().labels().count(), 4);
         key(&mut s, Key::Escape);
         assert_eq!(key(&mut s, Key::Space).commit.as_deref(), Some("你"));
+    }
+
+    #[test]
+    fn full_spellings_initials_and_slips_compete_in_context() {
+        let snap = fixture();
+        for (raw, phrase, kind) in [
+            (
+                "womenmingtianjdchufa",
+                "我们明天几点出发",
+                Kind::Abbreviated,
+            ),
+            ("womenmingtianjidianchufa", "我们明天几点出发", Kind::Exact),
+            (
+                "womenmintianjidianchufa",
+                "我们明天几点出发",
+                Kind::Correction,
+            ),
+            ("qingbangwobaochunyixia", "请帮我保存一下", Kind::Correction),
+            ("baowenjianfageiwo", "把文件发给我", Kind::Correction),
+            ("hekf", "喝咖啡", Kind::Abbreviated),
+            ("kfapiao", "开发票", Kind::Abbreviated),
+            ("woyaokfapiao", "我要开发票", Kind::Abbreviated),
+            ("meitou", "眉头", Kind::Exact),
+            ("owgentaqudiaoyu", "我跟他去钓鱼", Kind::Correction),
+            ("hechashibuyaojatang", "喝茶时不要加糖", Kind::Correction),
+            (
+                "nibuxuyaoshuodezhemedasheng",
+                "你不需要说得这么大声",
+                Kind::Exact,
+            ),
+        ] {
+            let mut s = Session::new(&snap);
+            type_in(&mut s, raw);
+            assert_eq!(
+                (s.candidates[0].text.as_str(), s.candidates[0].kind),
+                (phrase, kind),
+                "{raw}"
+            );
+            if raw == "kfapiao" {
+                assert!(first(&s).contains(&"发票"));
+            }
+            assert_eq!(key(&mut s, Key::Enter).commit.as_deref(), Some(raw));
+        }
+        let mut snap = snap;
+        Arc::make_mut(&mut snap.config).correction = false;
+        let mut s = Session::new(&snap);
+        for raw in ["baowenjianfageiwo", "womenmintianjidianchufa"] {
+            type_in(&mut s, raw);
+            assert!(!s.candidates.iter().any(|c| c.kind == Kind::Correction));
+            key(&mut s, Key::Escape);
+        }
+    }
+
+    #[test]
+    fn a_modifier_depends_on_the_rest_of_the_clause() {
+        let mut s = Session::new(&fixture());
+        for (raw, phrase) in [
+            ("xianzaiyidianzhong", "现在一点钟"),
+            ("zhegeheziyouyidianzhong", "这个盒子有一点重"),
+            ("zhegecaiyouyidianxian", "这个菜有一点咸"),
+            ("woshidianqianhuidao", "我十点前会到"),
+            ("wojiudianqianhuidaojia", "我九点前回到家"),
+            ("tamenrenzhendewanchengle", "他们认真地完成了"),
+            ("tarenzhendetaidu", "他认真的态度"),
+            ("qingzixidejianchawenjian", "请仔细地检查文件"),
+            ("zheshiyifenrenzhendegongzuo", "这是一份认真的工作"),
+            ("biezaiwangle", "别再忘了"),
+            ("biezaizhelidengle", "别在这里等了"),
+        ] {
+            type_in(&mut s, raw);
+            assert_eq!(
+                key(&mut s, Key::Space).commit.as_deref(),
+                Some(phrase),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn contextual_choices_are_local_and_do_not_defeat_pins() {
+        use crate::engine::learning::{Preference, preference_key};
+        let mut snap = fixture();
+        Arc::make_mut(&mut snap.config).surrounding = true;
+        let mut s = Session::new(&snap);
+        let check = |s: &mut Session, prefix, expected| {
+            s.set_context(prefix);
+            type_in(s, "kf");
+            assert_eq!(s.candidates[0].text, expected, "{prefix}");
+            key(s, Key::Escape);
+        };
+        for (prefix, expected) in [
+            ("帮我联系", "客服"),
+            ("想喝", "咖啡"),
+            ("软件", "开发"),
+            ("对外", "开放"),
+        ] {
+            check(&mut s, prefix, expected);
+        }
+        s.set_context("软件");
+        type_in(&mut s, "kf");
+        s.highlight = s.candidates.iter().position(|c| c.text == "客服").unwrap();
+        s.set_context("对外");
+        let action = key(&mut s, Key::Space);
+        assert_eq!(action.learned, ["客服\tke fu"]);
+        let personal = Arc::make_mut(&mut snap.personal);
+        for _ in 0..8 {
+            personal.learn(&action.learned, 2, &snap.config);
+        }
+        s.update(&snap);
+        check(&mut s, "软件", "客服");
+        check(&mut s, "对外", "开放");
+        check(&mut s, "喝", "咖啡");
+        let mut other = Session::new(&snap);
+        check(&mut other, "软件", "开发");
+
+        let id = preference_key("full", "kf", "开放\tkai fang");
+        Arc::make_mut(&mut Arc::make_mut(&mut snap.personal).prefs)
+            .insert(id.clone(), Preference::Pin(0));
+        snap.revision += 1;
+        s.update(&snap);
+        check(&mut s, "软件", "开放");
+        Arc::make_mut(&mut Arc::make_mut(&mut snap.personal).prefs).remove(&id);
+        s.blur();
+        s.focus(None, None, &snap);
+        check(&mut s, "软件", "开发");
+        s.set_content(false, true);
+        check(&mut s, "想喝", "开发");
+    }
+
+    #[test]
+    fn short_assemblies_require_repeated_final_confirmation() {
+        let mut snap = fixture();
+        let mut s = Session::new(&snap);
+        let assemble = |s: &mut Session, exit| {
+            type_in(s, "xing'ya");
+            s.highlight = s
+                .candidates
+                .iter()
+                .position(|c| c.text == "星" && c.end == 4)
+                .unwrap();
+            let partial = key(s, Key::Space);
+            assert!(partial.commit.is_none() && partial.learned.is_empty());
+            assert_eq!(s.preedit().0, "星ya");
+            s.highlight = s.candidates.iter().position(|c| c.text == "芽").unwrap();
+            key(s, exit)
+        };
+        for exit in [Key::Escape, Key::Enter] {
+            assert!(assemble(&mut s, exit).learned.is_empty());
+        }
+        for guard in 0..3 {
+            s.read_only = guard == 0;
+            s.no_learning = guard == 1;
+            s.set_content(false, guard == 2);
+            assert!(assemble(&mut s, Key::Space).learned.is_empty());
+        }
+        s.set_content(false, false);
+        for round in 1..=2 {
+            let action = assemble(&mut s, Key::Space);
+            assert_eq!(action.commit.as_deref(), Some("星芽"));
+            assert_eq!(&action.learned[..2], ["星\txing", "芽\tya"]);
+            if round == 1 {
+                assert_eq!(action.learned.len(), 2);
+            } else {
+                assert_eq!(action.learned[2], "joined\t星芽\txing ya");
+            }
+            Arc::make_mut(&mut snap.personal).learn(&action.learned, 2, &snap.config);
+            s.update(&snap);
+        }
+        for code in ["xingya", "xing'ya", "xingy", "xya", "xy"] {
+            type_in(&mut s, code);
+            assert_eq!(s.candidates[0].text, "星芽", "{code}");
+            let action = key(&mut s, Key::Space);
+            assert_eq!(action.learned, ["joined\t星芽\txing ya"]);
+        }
+        type_in(&mut s, "xin'gya");
+        assert!(!s.candidates.iter().any(|c| c.text == "星芽"));
+        key(&mut s, Key::Escape);
+        s.set_content(false, true);
+        type_in(&mut s, "xingya");
+        assert_ne!(s.candidates[0].text, "星芽");
+    }
+
+    #[test]
+    fn changing_script_preserves_the_learned_reading_and_usage_key() {
+        let mut snap = fixture();
+        let word = "joined\t星语\txing yu";
+        Arc::make_mut(&mut snap.personal).learn(&[word.into()], 1, &snap.config);
+        let mut s = Session::new(&snap);
+        for expected in ["星语", "星語", "星语"] {
+            type_in(&mut s, "xingyu");
+            let action = key(&mut s, Key::Space);
+            assert_eq!(action.commit.as_deref(), Some(expected));
+            assert_eq!(action.learned, [word]);
+            s.toggle("traditional");
+        }
+    }
+
+    #[test]
+    fn revise_a_word_without_committing_the_neighbours() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        let raw = "wojiaotaguolai";
+        type_in(&mut s, raw);
+        let original = s.candidates[0].text.clone();
+        assert_eq!(original, "我叫他过来");
+        assert!(s.handle(Key::Left, 1, 0, &snap).handled);
+        assert_eq!(s.preedit(), (original.clone(), 5));
+        assert_eq!(s.pending_range(), 3..5);
+        key(&mut s, Key::Left);
+        assert_eq!(s.pending_range(), 2..3);
+        let other = first(&s).iter().position(|&v| v == "她").unwrap();
+        for _ in 0..other {
+            let preview = key(&mut s, Key::Down);
+            assert!(preview.learned.is_empty() && preview.commit.is_none());
+        }
+        assert_eq!(s.preedit(), ("我叫她过来".into(), 3));
+        key(&mut s, Key::Right);
+        assert_eq!(s.preedit(), ("我叫她过来".into(), 5));
+        key(&mut s, Key::Escape);
+        assert_eq!(s.preedit(), (raw.into(), raw.len()));
+        assert_eq!(s.candidates[0].text, original);
+        assert_eq!(s.pending_range(), 0..raw.len());
+        for _ in 0.."guolai".len() {
+            key(&mut s, Key::Left);
+        }
+        s.handle(Key::Left, 1, 0, &snap);
+        assert_eq!(s.pending_range(), 2..3);
+        let action = key(&mut s, Key::Click(other));
+        assert_eq!(action.commit.as_deref(), Some("我叫她过来"));
+        assert_eq!(
+            action.learned,
+            ["我\two", "叫\tjiao", "她\tta", "过来\tguo lai"]
+        );
+        assert!(!s.composing() && !key(&mut s, Key::Space).handled);
+    }
+
+    #[test]
+    fn revision_uses_the_same_paging_and_submission_keys() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        let raw = "wojiaotaguolai";
+        let start = |s: &mut Session| {
+            type_in(s, raw);
+            s.handle(Key::Right, 1, 0, &snap);
+            key(s, Key::Left);
+            assert_eq!(s.pending_range(), 2..3);
+        };
+        start(&mut s);
+        key(&mut s, Key::Char('='));
+        assert_eq!(s.page(), 1);
+        assert!(key(&mut s, Key::Char('9')).commit.is_none());
+        let expected = s.preedit().0;
+        let submitted = key(&mut s, Key::Char('1'));
+        assert_eq!(submitted.commit, Some(expected));
+        assert!(!s.composing());
+        start(&mut s);
+        key(&mut s, Key::Down);
+        assert_eq!(
+            key(&mut s, Key::Char(',')).commit.as_deref(),
+            Some("我叫她过来，")
+        );
+        start(&mut s);
+        key(&mut s, Key::Down);
+        assert!(key(&mut s, Key::Backspace).commit.is_none());
+        assert_eq!(s.preedit(), (raw.into(), raw.len()));
+        key(&mut s, Key::Escape);
+        start(&mut s);
+        key(&mut s, Key::Char('b'));
+        assert!(s.revision.is_none());
+        assert_eq!(s.preedit().0, format!("{raw}b"));
+    }
+
+    #[test]
+    fn revision_keeps_locks_and_cannot_reach_a_different_field() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        let raw = "nihao'tawanshanghuilai";
+        for exit in [Key::Enter, Key::Space, Key::Escape] {
+            type_in(&mut s, raw);
+            s.highlight = s
+                .candidates
+                .iter()
+                .position(|c| c.text == "你好" && c.end == 5)
+                .unwrap();
+            assert!(key(&mut s, Key::Space).commit.is_none());
+            key(&mut s, Key::Menu(None));
+            let i = s
+                .menu
+                .as_ref()
+                .unwrap()
+                .labels()
+                .position(|l| l == tr!("Edit word · Shift+←"))
+                .unwrap();
+            key(&mut s, Key::Click(i));
+            key(&mut s, Key::Home);
+            assert_eq!(s.pending_range(), 2..3);
+            s.highlight = first(&s).iter().position(|&v| v == "她").unwrap();
+            if exit == Key::Escape {
+                s.set_content(true, false);
+                assert!(!s.composing() && s.revision.is_none());
+                assert!(!key(&mut s, Key::Space).handled);
+                break;
+            }
+            let action = key(&mut s, exit);
+            assert_eq!(
+                action.commit.as_deref(),
+                Some(if exit == Key::Enter {
+                    raw
+                } else {
+                    "你好她晚上回来"
+                })
+            );
+            assert_eq!(action.learned.is_empty(), exit == Key::Enter);
+        }
     }
 
     #[test]
@@ -1788,7 +2271,7 @@ mod tests {
         for _ in 0..5 {
             let index = s.candidates.iter().position(|v| v.text == target).unwrap();
             let result = key(&mut s, Key::Click(index));
-            Arc::make_mut(&mut snap.personal).learn(&result.learned, 2);
+            Arc::make_mut(&mut snap.personal).learn(&result.learned, 2, &snap.config);
             s.update(&snap);
             type_in(&mut s, "ni");
         }

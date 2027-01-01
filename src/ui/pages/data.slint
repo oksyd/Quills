@@ -255,7 +255,7 @@ export component PrivacyPage inherits VerticalLayout {
         Line {}
         learn := Setting {
             label: @tr("Learn frequently used words");
-            caption: @tr("Learn from confirmed selections. Practice never contributes.");
+            caption: @tr("Learn confirmed choices and repeated word combinations. Excludes practice.");
             if !State.privacy: PowerSwitch { label: learn.label; checked <=> State.learning; }
             if State.privacy: Help { text: State.learning ? @tr("Paused") : @tr("Off"); }
         }

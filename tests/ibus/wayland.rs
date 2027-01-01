@@ -442,6 +442,20 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好", "我去巴刹", "买菜"])
             .await?;
+        if app != Editor::Ptyxis {
+            // The first tap inserts the pending spelling. The second resumes Pinyin.
+            seat.type_ascii(b"nihao").await?;
+            seat.key(0xffe2).await?;
+            seat.type_ascii(b" git ").await?;
+            seat.key(0xffe1).await?;
+            seat.type_ascii(b"nihao ").await?;
+            app.check(
+                &seat,
+                &file,
+                &["你好", "我去巴刹", "买菜", "nihao git 你好"],
+            )
+            .await?;
+        }
         if test_extension {
             // Exercise the unstyled popup too. Take the last character
             // via the keyboard menu, then type a version without a pause.
@@ -454,6 +468,12 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             seat.shortcut(&[0xffe1], b'u'.into()).await?;
             seat.type_ascii(b"buntu26.04 ").await?;
             app.check(&seat, &file, &["请升级Ubuntu26.04"]).await?;
+            seat.type_ascii(b"wojiaotaguolai").await?;
+            seat.shortcut(&[0xffe1], 0xff51).await?; // Start at the last word.
+            seat.key(0xff51).await?;
+            seat.key(b'2'.into()).await?;
+            app.check(&seat, &file, &["请升级Ubuntu26.04我叫她过来"])
+                .await?;
         }
         if app == Editor::Ptyxis {
             seat.type_ascii(b"203.0.113.100").await?;
@@ -465,8 +485,9 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
                 &["你好", "我去巴刹", "买菜", "203.0.113.100:8080"],
             )
             .await?;
-            seat.key(0xffe1).await?; // Tap Shift to switch to English.
-            seat.type_ascii(b"git status").await?;
+            seat.type_ascii(b"git").await?;
+            seat.key(0xffe1).await?;
+            seat.type_ascii(b" status").await?;
             app.check(
                 &seat,
                 &file,

@@ -2,7 +2,7 @@
 //! buffer until a character is chosen or a preference has been saved.
 use super::{Action, CandidateEdit, Conversion, Key, RankChange, Session, Snapshot};
 use crate::engine::{
-    learning::{Preference, preference_key},
+    learning::{JOINED, Preference, preference_key},
     pinyin::is_han,
 };
 
@@ -16,6 +16,7 @@ enum Item {
     Forget,
     First(char),
     Last(char),
+    Revise,
     Literal,
     Convert,
     Undo,
@@ -32,6 +33,7 @@ impl Item {
             Self::Forget => tr!("Forget usage").into(),
             Self::First(c) => tf!("First character · {}", c),
             Self::Last(c) => tf!("Last character · {}", c),
+            Self::Revise => tr!("Edit word · Shift+←").into(),
             Self::Literal => tr!("Type as plain text").into(),
             Self::Convert => tr!("Resume conversion").into(),
             Self::Undo => tr!("Undo last change").into(),
@@ -114,8 +116,9 @@ impl Session {
                 Item::Demote
             });
             items.push(Item::Hide);
+            let stats = &self.snapshot.personal.stats;
             if choice.is_some_and(|c| c.keys.len() == 1)
-                && self.snapshot.personal.stats.get(&change.key).is_some()
+                && stats.get(&stats.usage_key(&change.key)).is_some()
             {
                 items.push(Item::Forget);
             }
@@ -128,6 +131,9 @@ impl Session {
                 items.push(Item::First(first));
                 items.push(Item::Last(last));
             }
+        }
+        if self.can_revise(target) {
+            items.push(Item::Revise);
         }
         if self.locked.is_empty() && !self.input.is_empty() {
             match self.conversion {
@@ -158,7 +164,7 @@ impl Session {
             return Some(self.open_menu(index));
         }
         let menu = self.menu.as_mut()?;
-        if mods & !1 != 0 || matches!(key, Key::ShiftDown | Key::ShiftUp) {
+        if mods & !1 != 0 {
             return Some(Action::default());
         }
         let last = menu.items.len() - 1;
@@ -201,6 +207,10 @@ impl Session {
     }
 
     fn activate(&mut self, item: Item, target: usize, now: u64) -> Action {
+        if matches!(item, Item::Revise) {
+            self.start_revision(target, now);
+            return Action::consumed();
+        }
         if matches!(item, Item::Literal | Item::Convert) {
             self.conversion = if matches!(item, Item::Literal) {
                 Conversion::Literal
@@ -224,7 +234,7 @@ impl Session {
             let Some(change) = self.undo.as_deref() else {
                 return Action::consumed();
             };
-            CandidateEdit::Rank(change.clone())
+            change.clone()
         } else {
             let after = match item {
                 Item::Pin => Preference::Pin(0),
@@ -236,7 +246,7 @@ impl Session {
                 return Action::consumed();
             };
             if matches!(item, Item::Forget) {
-                CandidateEdit::Forget(change.key)
+                CandidateEdit::Forget(self.snapshot.personal.stats.usage_key(&change.key))
             } else {
                 CandidateEdit::Rank(change)
             }
@@ -273,9 +283,22 @@ impl Session {
             return true;
         }
         let undo = match edit {
-            CandidateEdit::Rank(mut change) if self.undo.as_deref() != Some(&change) => {
+            CandidateEdit::Rank(mut change)
+                if !matches!(
+                    self.undo.as_deref(), Some(CandidateEdit::Rank(previous)) if previous == &change
+                ) =>
+            {
                 std::mem::swap(&mut change.before, &mut change.after);
-                Some(Box::new(change))
+                Some(Box::new(CandidateEdit::Rank(change)))
+            }
+            CandidateEdit::Forget(key) => {
+                self.recent = Default::default();
+                self.snapshot
+                    .personal
+                    .stats
+                    .get(&key)
+                    .filter(|_| key.starts_with(JOINED))
+                    .map(|stat| Box::new(CandidateEdit::RestoreWord(key, *stat)))
             }
             _ => None,
         };

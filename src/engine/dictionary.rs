@@ -445,6 +445,29 @@ impl Lexicon {
     pub fn entry(&self, id: u32) -> Entry<'_> {
         Entry::read(self.table.as_ref().unwrap().get(id as usize)).unwrap()
     }
+
+    /// Learned compounds retain their canonical spelling in the usage table.
+    /// Resolve each reading through the same dictionary as a typed character.
+    pub(super) fn show_compound(&self, text: &str, py: &str, cfg: &Config) -> String {
+        if !cfg.traditional {
+            return text.to_owned();
+        }
+        let mut shown = String::with_capacity(text.len());
+        for (c, syllable) in text.chars().zip(py.split(' ')) {
+            let code = pinyin::double(syllable, cfg);
+            let entry = self.codes.get(&code).and_then(|ids| {
+                ids.iter()
+                    .map(|&id| self.entry(id))
+                    .find(|e| e.py == syllable && e.text.chars().eq([c]))
+            });
+            if let Some(e) = entry {
+                shown.push_str(e.shown(true));
+            } else {
+                shown.push(c);
+            }
+        }
+        shown
+    }
     pub(super) fn index_completions(&mut self) {
         self.extensions = self
             .codes

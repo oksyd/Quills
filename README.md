@@ -40,18 +40,25 @@ Choose full or double Pinyin. Mix initials and English terms in the same line. Q
 
 ## Typing
 
-Tap **Shift** with no pending input to switch between Chinese (**翎**) and English (**英**). In full Pinyin, use `v` for ü and an apostrophe to separate syllables.
+Tap **Shift** to switch between Chinese (**翎**) and English (**英**). Switching to English with this shortcut keeps any words you selected and inserts the remaining letters exactly as typed.
+
+In full Pinyin, use `v` for ü and an apostrophe to separate syllables.
 
 | Key | Action |
 | --- | --- |
 | Space or a displayed number | Select the highlighted or numbered candidate |
 | ↑ / ↓ | Move the highlight |
+| Shift+← / Shift+→ | Edit a word in the highlighted sentence |
 | Page Up or `-` | Previous candidate page |
 | Page Down or `=` | Next candidate page |
 | Shift+F10 or Menu | Open actions for the highlighted candidate |
-| Enter / Esc | Insert the original keystrokes or cancel |
+| Enter / Esc | Insert all original keystrokes and stay in Chinese mode, or cancel |
 
-The candidate menu lets you pin, move down or hide a word, clear its usage history or insert its first or last character. **Esc** returns to the list. Reopen the menu before editing the input to undo the last ranking change.
+When editing a sentence, use **← / →** to move between words and **↑ / ↓** to preview alternatives. **Space** inserts the whole sentence. **Esc** returns to the original candidates.
+
+The candidate menu lets you pin, demote, hide or forget a word, or insert its first or last character. Reopen the menu before typing to undo a ranking change or restore a forgotten compound.
+
+With learning on, Quills can learn a new word of two to four Chinese characters when you select its parts and confirm it twice in the same field. The word stays in local history. Contextual preferences expire when the field loses focus.
 
 Digits in versions such as `Ubuntu26.04` stay in the text. Use **↑ / ↓** and **Space** to choose a candidate. For an account name like `user1`, choose **Type as plain text** before typing the digit. **Enter** inserts the text and resumes Pinyin.
 
