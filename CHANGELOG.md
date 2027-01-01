@@ -1,9 +1,18 @@
+## [0.1.16] - 2027-01-01
+
+### 🚀 Features
+
+- Add candidate actions, preserve technical text and fix DEB updates
 ## [0.1.15] - 2027-01-01
 
 ### 🚀 Features
 
 - Manage GNOME candidate styling in settings
 - Add candidate paging key presets and practice hints
+
+### ⚙️ Miscellaneous Tasks
+
+- Release quills version 0.1.15
 ## [0.1.14] - 2027-01-01
 
 ### 🚀 Features
