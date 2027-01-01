@@ -10,7 +10,7 @@ export component Footer inherits Rectangle {
     private property <bool> discard: State.confirm == "discard-drafts";
     private property <string> input-question:
         State.reset-group == InputGroup.basics ? @tr("Reset basic input and remove custom key mappings?") :
-        State.reset-group == InputGroup.candidates ? @tr("Reset candidate count and layout?") :
+        State.reset-group == InputGroup.candidates ? @tr("Reset candidate count, layout and extra paging keys?") :
         State.reset-group == InputGroup.assistance ? @tr("Reset typing assistance, including smart ranking?") :
         State.reset-group == InputGroup.fuzzy ? @tr("Clear all fuzzy Pinyin pairs?") :
         @tr("Restore the default shortcuts?");

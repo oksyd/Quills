@@ -1,5 +1,8 @@
+export struct ShortcutBinding { label: string, modified: bool }
+
 export global Keyboard {
-    pure callback bindings(string) -> [string];
+    pure callback bindings(string) -> [ShortcutBinding];
+    pure callback paging-conflict(string, int) -> string;
     callback assign(int, string, int) -> int;
     pure callback keycaps(int) -> [string];
     pure callback overrides(string) -> [string];

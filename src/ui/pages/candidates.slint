@@ -1,21 +1,72 @@
-import { SpinBox } from "std-widgets.slint";
+import { Keyboard, ShortcutBinding } from "../components/keyboard.slint";
 import { Setting, Help, Line, PowerSwitch, Segments, State, StyleIssue } from "../components/common.slint";
+
+// A single tab stop. The entire range fits on the number row.
+component CandidateCount inherits Rectangle {
+    width: 134px; height: 36px;
+    background: State.soft; border-radius: 10px;
+    border-width: keys.has-focus ? 1.5px : 0px; border-color: State.focus-color;
+    forward-focus: keys;
+    accessible-role: spinbox;
+    accessible-value: State.count;
+    accessible-value-minimum: 3;
+    accessible-value-maximum: 9;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.set-count(State.count + 1); }
+    accessible-action-decrement => { root.set-count(State.count - 1); }
+    accessible-action-set-value(v) => { if v.is-float() { root.set-count(round(v.to-float())); } }
+    function set-count(n: int) { State.count = clamp(n, 3, 9); }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.modifiers.control || e.modifiers.alt || e.modifiers.meta { return reject; }
+            if e.text == Key.UpArrow || e.text == Key.RightArrow || e.text == "+" {
+                root.set-count(State.count + 1);
+            } else if e.text == Key.DownArrow || e.text == Key.LeftArrow || e.text == "-" {
+                root.set-count(State.count - 1);
+            } else if e.text.is-float() && e.text.to-float() >= 3 && e.text.to-float() <= 9 {
+                root.set-count(e.text.to-float());
+            } else { return reject; }
+            return accept;
+        }
+    }
+    Text {
+        text: State.count; color: State.ink; font-size: 16px; font-weight: 600;
+        horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+    }
+    TouchArea { clicked => { keys.focus(); } }
+    for step in [-1, 1]: Rectangle {
+        private property <bool> available: step < 0 ? State.count > 3 : State.count < 9;
+        width: 42px; height: parent.height - 4px; y: 2px;
+        x: step < 0 ? 2px : parent.width - self.width - 2px;
+        border-radius: 8px;
+        background: hit.pressed ? State.line : hit.has-hover && available ? State.surface : transparent;
+        Text {
+            text: step < 0 ? "−" : "+"; font-size: 20px; color: State.ink;
+            opacity: parent.available ? 1 : 0.32;
+            horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+        }
+        hit := TouchArea {
+            enabled: parent.available; mouse-cursor: pointer;
+            clicked => { keys.focus(); root.set-count(State.count + step); }
+        }
+    }
+}
 
 // The system appearance is illustrative. Only the extension owns its colors.
 component CandidateExample inherits Rectangle {
     private property <bool> silver: State.candidate-style.active && State.candidate-style.issue != StyleIssue.high-contrast;
     private property <[string]> words: ["你", "尼", "泥", "拟", "逆", "腻", "妮", "倪", "匿"];
     private property <length> cell-width: State.vertical ? 84px
-        : min(silver ? 60px : 68px, (self.width - 36px) / max(1, State.count));
+        : min(silver ? 60px : 68px, (self.width - 90px) / max(1, State.count));
     private property <length> row-height: State.vertical ? (silver ? 28px : 32px) : 35px;
     private property <color> highlight: silver ? (State.dark ? #bdcbde : #d6dfeb) : State.primary;
     private property <color> selected-index: silver ? (State.dark ? #33455a : #40536b) : State.on-primary;
     private property <color> selected-word: silver ? (State.dark ? #131e2d : #162334) : State.on-primary;
-    height: popup.y + popup.height + (State.vertical ? 12px : 20px);
+    height: popup.y + popup.height + 12px;
     background: State.dark ? #191e27 : #f5f7fa;
     border-radius: 10px;
     HorizontalLayout {
-        x: 18px; y: 12px; height: 24px; width: parent.width - 36px;
+        x: 18px; y: 8px; height: 24px; width: parent.width - 36px;
         cross-axis-alignment: center;
         Text {
             text: State.layout == 0 ? @tr("System layout · example") : @tr("Candidate preview");
@@ -24,11 +75,13 @@ component CandidateExample inherits Rectangle {
         Help { text: @tr("Number keys select a candidate."); }
     }
     Text {
-        text: "ni"; x: popup.x; y: State.vertical ? 9px : 35px; height: 24px; width: self.preferred-width;
+        text: "ni"; x: State.vertical ? popup.x : popup.x - self.width - 12px;
+        y: State.vertical ? 8px : popup.y + (popup.height - self.height) / 2;
+        height: 24px; width: self.preferred-width;
         color: State.ink; font-size: 16px;
     }
     popup := Rectangle {
-        x: (parent.width - self.width) / 2; y: State.vertical ? 37px : 63px;
+        x: (parent.width - self.width) / 2 + (State.vertical ? 0px : 12px); y: 35px;
         width: 12px + root.cell-width * (State.vertical ? 1 : State.count);
         height: 12px + root.row-height * (State.vertical ? State.count : 1);
         background: State.dark ? State.surface : #fcfdff;
@@ -59,11 +112,18 @@ component CandidateExample inherits Rectangle {
 
 export component CandidateSettings inherits VerticalLayout {
     private property <StyleIssue> issue: State.candidate-style.issue;
+    private property <[ShortcutBinding]> bindings: Keyboard.bindings(State.shortcuts);
+    private property <bool> custom-paging: bindings[5].modified || bindings[6].modified;
+    private property <string> conflict;
+    private property <string> shortcuts: State.shortcuts;
+    private property <string> confirm: State.confirm;
+    changed shortcuts => { root.conflict = ""; }
+    changed confirm => { if root.confirm == "reset" { root.conflict = ""; } }
     init => { State.request-candidate-style(false); }
-    spacing: 8px;
+    spacing: 6px;
     Setting {
         label: @tr("Candidates per page");
-        SpinBox { width: 120px; minimum: 3; maximum: 9; value <=> State.count; accessible-label: parent.label; }
+        CandidateCount { accessible-label: parent.label; }
     }
     Line {}
     Setting {
@@ -74,6 +134,28 @@ export component CandidateSettings inherits VerticalLayout {
             second: @tr("Vertical");
             allow-system: true; choice <=> State.layout;
         }
+    }
+    Line {}
+    Setting {
+        label: @tr("Extra paging keys");
+        caption: root.custom-paging ? @tr("Manage primary keys in Shortcuts.")
+            : @tr("Page Up and Page Down still work.");
+        Segments {
+            width: State.en ? 294px : 266px;
+            options: ["- =", "[ ]", ", .", @tr("Off")];
+            key-pairs: 3;
+            labels: [@tr("Minus and equals"), @tr("Brackets"), @tr("Comma and period"), @tr("No extra paging keys")];
+            selected: State.page-keys;
+            select(i) => {
+                root.conflict = Keyboard.paging-conflict(State.shortcuts, i);
+                if root.conflict == "" { State.page-keys = i; }
+            }
+        }
+    }
+    if root.conflict != "": Help {
+        text: @tr("“{}” already pages in the opposite direction. Check Shortcuts.", root.conflict);
+        color: State.dark ? #ffbc9d : #a3391a;
+        accessible-live-region: polite;
     }
     Line {}
     Setting {

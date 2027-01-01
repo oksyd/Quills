@@ -68,6 +68,7 @@ pub struct Session {
     focused: bool,
     shift: Option<u64>,
     last_digit: bool,
+    paging_period: bool,
     after_han: bool,
     context: String,
     locked: Vec<Locked>,
@@ -99,6 +100,7 @@ impl Session {
             focused: true,
             shift: None,
             last_digit: false,
+            paging_period: false,
             after_han: false,
             context: String::new(),
             locked: vec![],
@@ -158,6 +160,7 @@ impl Session {
 
     fn cancel(&mut self) {
         self.version = self.version.wrapping_add(1);
+        self.paging_period = false;
         self.locked.clear();
         self.input.clear();
         self.cursor = 0;
@@ -399,6 +402,8 @@ impl Session {
         let now = millis / 1000;
         let shift = self.shift.take();
         let active = self.composing();
+        let paging_period = !matches!(key, Key::ShiftDown | Key::ShiftUp)
+            && std::mem::take(&mut self.paging_period);
         let combo = match key {
             Key::ShiftDown => {
                 if !active && mods & !1 == 0 && shift.is_none() {
@@ -432,6 +437,25 @@ impl Session {
                         return self.turn_page(name == "page_down");
                     }
                 }
+                if let (0, ShortcutKey::Char(c)) = binding
+                    && self.candidates.len() > self.page_size()
+                    && let Some((prev, next)) = self.config().effective_page_keys().pair()
+                {
+                    // Keep hyphens in git-branch and punctuation on the first page.
+                    if c == prev && self.page() > 0 {
+                        return self.turn_page(false);
+                    }
+                    if c == next {
+                        // A letter immediately after the first period distinguishes
+                        // a domain like example.com from a candidate selection.
+                        self.paging_period = c == '.'
+                            && self.snapshot.config.technical
+                            && self.highlight == 0
+                            && self.cursor == self.input.len()
+                            && self.locked.is_empty();
+                        return self.turn_page(true);
+                    }
+                }
             } else if let Some((name, _)) = map.iter().find(|(action, value)| {
                 !matches!(action.as_str(), "page_up" | "page_down")
                     && config::shortcut(value) == Some(binding)
@@ -460,6 +484,9 @@ impl Session {
                 return self.insert(c, now);
             }
             if c.is_ascii_alphabetic() {
+                if paging_period {
+                    self.insert('.', now);
+                }
                 return self.insert(c, now);
             }
             if c.is_ascii_digit() {
@@ -864,8 +891,11 @@ mod tests {
     fn technical_strings() {
         for input in [
             "Dev.Team12@example.org",
+            "git-branch",
+            "ni-hao@example.org",
             "example.com",
             "https://example.com/a?x=1",
+            "https://example.com/a-b?key=value",
             "dev@example.com",
             "v1.33.4+k3s1",
             "V2",
@@ -1085,6 +1115,103 @@ mod tests {
         assert!(!s.accepts_context());
         s.set_context("no dictionary available");
         assert!(s.context.is_empty());
+    }
+
+    #[test]
+    fn compact_paging_uses_the_same_pages_and_selection_as_page_keys() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        for c in ['-', '='] {
+            assert!(!key(&mut s, Key::Char(c)).handled);
+        }
+        type_in(&mut s, "ni");
+        let expected = s.candidates[s.page_size()].text.clone();
+        for (k, page) in [
+            (Key::Char('='), 1),
+            (Key::PageUp, 0),
+            (Key::PageDown, 1),
+            (Key::Char('-'), 0),
+            (Key::Char('='), 1),
+        ] {
+            let result = key(&mut s, k);
+            assert!(result.handled && result.commit.is_none());
+            assert_eq!(s.page(), page);
+            assert_eq!(s.preedit(), ("ni".into(), 2));
+        }
+        assert!(!s.handle(Key::Char('-'), 2, 2000, &snap).handled);
+        assert_eq!(s.page(), 1);
+        assert_eq!(key(&mut s, Key::Char('1')).commit, Some(expected));
+
+        type_in(&mut s, "ni");
+        s.highlight = s.candidates.len() - 1;
+        let last = s.highlight;
+        assert!(key(&mut s, Key::Char('=')).commit.is_none());
+        assert_eq!(s.highlight, last);
+    }
+
+    #[test]
+    fn extra_keys_switch_as_a_pair_without_replacing_primary_shortcuts() {
+        use config::PageKeys;
+        for pair in [PageKeys::Brackets, PageKeys::CommaPeriod, PageKeys::Off] {
+            let mut snap = fixture();
+            Arc::make_mut(&mut snap.config).page_keys = Some(pair);
+            let mut s = Session::new(&snap);
+            type_in(&mut s, "ni");
+            if let Some((prev, next)) = pair.pair() {
+                assert!(key(&mut s, Key::Char(next)).commit.is_none());
+                assert_eq!(s.page(), 1);
+                assert!(key(&mut s, Key::Char(prev)).commit.is_none());
+                assert_eq!(s.page(), 0);
+            }
+            assert!(key(&mut s, Key::PageDown).handled);
+            assert_eq!(s.page(), 1);
+            assert!(key(&mut s, Key::PageUp).handled);
+            assert_eq!(s.page(), 0);
+            assert_eq!(key(&mut s, Key::Char('=')).commit.as_deref(), Some("你="));
+        }
+    }
+
+    #[test]
+    fn punctuation_paging_preserves_first_page_commas_and_addresses() {
+        let mut snap = fixture();
+        let cfg = Arc::make_mut(&mut snap.config);
+        cfg.page_keys = Some(config::PageKeys::CommaPeriod);
+        cfg.page_size = 3;
+        let mut s = Session::new(&snap);
+        type_in(&mut s, "nh");
+        let expected = s.candidates[s.page_size()].text.clone();
+        assert!(key(&mut s, Key::Char('.')).commit.is_none());
+        assert_eq!(s.page(), 1);
+        assert_eq!(key(&mut s, Key::Char('1')).commit, Some(expected));
+        key(&mut s, Key::Escape);
+        type_in(&mut s, "ni");
+        assert_eq!(key(&mut s, Key::Char(',')).commit.as_deref(), Some("你，"));
+        for raw in [
+            "example.com",
+            "foo.dev",
+            "Dev.Team12@example.org",
+            "dev@example.com",
+            "https://example.com/a-b?x=y",
+        ] {
+            type_in(&mut s, raw);
+            assert_eq!(key(&mut s, Key::Enter).commit.as_deref(), Some(raw));
+        }
+    }
+
+    #[test]
+    fn explicit_paging_replaces_compact_defaults() {
+        let mut snap = fixture();
+        let map = &mut Arc::make_mut(&mut snap.config).shortcuts;
+        map.insert("page_up".into(), "Off".into());
+        map.insert("page_down".into(), "]".into());
+        let mut s = Session::new(&snap);
+        type_in(&mut s, "ni");
+        assert!(key(&mut s, Key::Char(']')).handled);
+        assert_eq!(s.page(), 1);
+        type_in(&mut s, "-test");
+        assert_eq!(key(&mut s, Key::Enter).commit.as_deref(), Some("ni-test"));
+        type_in(&mut s, "ni");
+        assert_eq!(key(&mut s, Key::Char('=')).commit.as_deref(), Some("你="));
     }
 
     #[test]

@@ -131,6 +131,7 @@
   "Unsupported syllable in keymap: {}": "keymap 不支持音节 {}",
   "Upload failed. Local changes retained": "上传失败，保留本机变更",
   "Use --confirm to delete the remote copy. Local data will be preserved": "使用 --confirm 单独确认删除远端副本，本机数据不受影响",
+  "Extra paging keys conflict with a page shortcut": "辅助翻页键与翻页快捷键冲突",
   "Use Shift or a key combination. Page shortcuts can also use PageUp, PageDown or punctuation keys": "shortcuts 请使用 Shift 或组合键，翻页还可使用 PageUp、PageDown 或标点键",
   "Use a TOML file to back up settings": "配置请使用 TOML 备份",
   "User directories must have absolute paths": "用户目录必须为绝对路径",

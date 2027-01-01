@@ -93,7 +93,7 @@ export component Practice inherits Rectangle {
     in property <bool> compact;
     private property <bool> show-hints: !compact || State.practice-english;
     init => { if root.focus-on-open { input.focus(); } }
-    private property <string> switch-key: Keyboard.bindings(State.shortcuts)[0];
+    private property <string> switch-key: Keyboard.bindings(State.shortcuts)[0].label;
     private property <bool> empty: State.practice == "" && State.composed == "";
     private property <length> inset: 20px;
     private property <string> hint: State.practice-english ? @tr("English mode · type to practice") :
@@ -124,9 +124,16 @@ export component Practice inherits Rectangle {
             font-size: 15px;
             font-weight: 600;
             color: State.dark ? State.ink : #4e5b6d;
-            horizontal-stretch: 1;
             vertical-alignment: center;
         }
+        if State.practice-page != "": Text {
+            text: State.practice-page; font-size: 14px; color: State.muted;
+            vertical-alignment: center; accessible-live-region: polite;
+        }
+        if State.practice-page != "" && State.practice-keys != "": KeyHint {
+            key: State.practice-keys; label: @tr("Change page");
+        }
+        Rectangle { horizontal-stretch: 1; }
         Image {
             width: 21px;
             source: @image-url("../icons/shield.svg");

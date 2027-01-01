@@ -488,6 +488,13 @@ async fn check_controls(check: Check) -> Result<()> {
         tab_to(&bus, &keys, "Try here").await?;
         keys(&["key", "Return"])?;
         wait_page(&bus, &[practice, "Hide practice"]).await?;
+        keys(&["key", "n", "i", "equal"])?;
+        let second = wait_page(&bus, &["Change page", "-  ="]).await?;
+        ensure!(second.iter().any(|(name, _)| name.starts_with("2 / ")));
+        keys(&["key", "minus"])?;
+        let first = wait_page(&bus, &["Change page"]).await?;
+        ensure!(first.iter().any(|(name, _)| name.starts_with("1 / ")));
+        keys(&["key", "Escape"])?;
         keys(&["key", "n", "i", "h", "a", "o", "space"])?;
         wait_page(&bus, &["你好", "Clear"]).await?;
         tab_to(&bus, &keys, "Clear").await?;
@@ -750,6 +757,8 @@ async fn check_controls(check: Check) -> Result<()> {
     let width = label(["全角", "Full width"]);
     let layout = label(["候选排列", "Layout"]);
     let vertical = label(["竖排", "Vertical"]);
+    let no_extra_keys = label(["关闭辅助翻页键", "No extra paging keys"]);
+    let brackets = label(["方括号", "Brackets"]);
     let hint = label(["按数字键选词", "Number keys select a candidate."]);
     let basic = label(["重置基础输入", "Reset basic input"]);
     let candidates = label(["重置候选", "Reset candidates"]);
@@ -762,7 +771,17 @@ async fn check_controls(check: Check) -> Result<()> {
     current = wait_page(&bus, &[width, basic, layout, vertical, hint, candidates]).await?;
     ensure!(!current.iter().any(|(name, _)| name == reset_page));
     activate_control(&bus, &current, width).await?;
-    persisted(&config, "full_width", true).await?;
+    let before_paging = persisted(&config, "full_width", true).await?;
+    tab_to(&bus, &keys, input[1]).await?;
+    keys(&["key", "9", "Down"])?;
+    persisted(&config, "page_size", 8).await?;
+    current = wait_page(&bus, &[no_extra_keys, brackets]).await?;
+    activate_control(&bus, &current, no_extra_keys).await?;
+    persisted(&config, "page_keys", "off").await?;
+    current = wait_page(&bus, &[brackets]).await?;
+    activate_control(&bus, &current, brackets).await?;
+    let with_brackets = persisted(&config, "page_keys", "brackets").await?;
+    assert_eq!(with_brackets["shortcuts"], before_paging["shortcuts"]);
     current = wait_page(&bus, &[vertical]).await?;
     activate_control(&bus, &current, vertical).await?;
     persisted(&config, "vertical", true).await?;
@@ -777,6 +796,8 @@ async fn check_controls(check: Check) -> Result<()> {
     let after_reset = persisted(&config, "vertical", false).await?;
     assert_eq!(after_reset["full_width"].as_bool(), Some(true));
     assert_eq!(after_reset["follow_panel"].as_bool(), Some(false));
+    assert_eq!(after_reset["page_size"].as_integer(), Some(5));
+    assert!(!after_reset.contains_key("page_keys"));
     // A candidate layout reset must leave the desktop extension untouched.
     scroll_down_to(&bus, &keys, &[style]).await?;
     current = wait_style(&bus, style, true).await?;

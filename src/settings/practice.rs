@@ -116,6 +116,17 @@ impl Ui {
         s.set_preedit_prefix(preedit_prefix(&preedit, pos).into());
         s.set_composed(preedit.into());
         let n = session.page_size();
+        let pages = session.candidates.len().div_ceil(n);
+        if pages > 1 {
+            s.set_practice_page(format!("{} / {pages}", session.page() + 1).into());
+            let pair = session.config().effective_page_keys().pair();
+            s.set_practice_keys(
+                pair.map(|(prev, next)| format!("{prev}  {next}").into())
+                    .unwrap_or_default(),
+            );
+        } else {
+            s.set_practice_page(SharedString::default());
+        }
         let choices: Vec<SharedString> = session
             .candidates
             .iter()
@@ -133,6 +144,7 @@ impl Ui {
         s.set_practice("".into());
         s.set_preedit_prefix("".into());
         s.set_composed("".into());
+        s.set_practice_page(SharedString::default());
         s.set_choices(ModelRc::default());
         s.set_chosen(0);
     }

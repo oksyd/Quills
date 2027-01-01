@@ -619,6 +619,24 @@ async fn exercise() -> Result<()> {
     for byte in b"ni" {
         assert!(process(&bus, &ctx, *byte as u32).await?);
     }
+    // Check the panel's cursor against its page size, independent of word ranking.
+    let input = zbus::Proxy::new(&bus, BUS.unwrap(), ctx.as_str(), CTX.unwrap()).await?;
+    let mut updates = input.receive_signal("UpdateLookupTable").await?;
+    for (key, page) in [(b'=', 1u32), (b'-', 0)] {
+        assert!(process(&bus, &ctx, key.into()).await?);
+        let update = timeout(Duration::from_secs(2), updates.next())
+            .await?
+            .context("missing candidate page update")?;
+        let body = update.body();
+        let (Variant::Structure(table), true) = body.deserialize::<(Variant<'_>, bool)>()? else {
+            anyhow::bail!("expected a visible lookup table");
+        };
+        let Variant::U32(size) = table.fields()[2] else {
+            anyhow::bail!("missing page size");
+        };
+        assert_eq!(table.fields()[3], Variant::U32(page * size));
+    }
+    drop(updates);
     for (purpose, marker) in [(8, "privatepassword "), (9, "154692730 ")] {
         field(&bus, &ctx, purpose, 0).await?;
         for byte in marker.bytes() {

@@ -184,12 +184,24 @@ msgid "System layout · example"
 msgstr "跟随系统 · 示例"
 
 msgctxt "CandidateSettings"
+msgid "Brackets"
+msgstr "方括号"
+
+msgctxt "CandidateSettings"
 msgid "Candidates per page"
 msgstr "每页候选数"
 
 msgctxt "CandidateSettings"
 msgid "Check the Quills error in the GNOME Extensions app."
 msgstr "请在 GNOME「扩展」中查看银翎的错误信息。"
+
+msgctxt "CandidateSettings"
+msgid "Comma and period"
+msgstr "逗号和句点"
+
+msgctxt "CandidateSettings"
+msgid "Extra paging keys"
+msgstr "辅助翻页键"
 
 msgctxt "CandidateSettings"
 msgid "GNOME could not change the style. Try again."
@@ -214,6 +226,30 @@ msgstr "请安装银翎 DEB 软件包以添加 GNOME 扩展。"
 msgctxt "CandidateSettings"
 msgid "Layout"
 msgstr "候选排列"
+
+msgctxt "CandidateSettings"
+msgid "Manage primary keys in Shortcuts."
+msgstr "主翻页键可在「快捷键」中修改。"
+
+msgctxt "CandidateSettings"
+msgid "Minus and equals"
+msgstr "减号和等号"
+
+msgctxt "CandidateSettings"
+msgid "No extra paging keys"
+msgstr "关闭辅助翻页键"
+
+msgctxt "CandidateSettings"
+msgid "Off"
+msgstr "关闭"
+
+msgctxt "CandidateSettings"
+msgid "Page Up and Page Down still work."
+msgstr "仍可用 Page Up 和 Page Down 翻页。"
+
+msgctxt "CandidateSettings"
+msgid "“{}” already pages in the opposite direction. Check Shortcuts."
+msgstr "「{}」已用于反向翻页，请检查「快捷键」。"
 
 msgctxt "CandidateSettings"
 msgid "Quills candidate style"
@@ -645,8 +681,8 @@ msgid "Reset basic input and remove custom key mappings?"
 msgstr "恢复基础输入默认设置并移除自定义键位？"
 
 msgctxt "Footer"
-msgid "Reset candidate count and layout?"
-msgstr "恢复默认候选数量和排列方式？"
+msgid "Reset candidate count, layout and extra paging keys?"
+msgstr "恢复默认候选数量、排列方式和辅助翻页键？"
 
 msgctxt "Footer"
 msgid "Reset typing assistance, including smart ranking?"
@@ -786,8 +822,8 @@ msgid_plural "{n} pairs selected"
 msgstr[0] "已开启 {n} 组"
 
 msgctxt "InputPage"
-msgid "Select a binding and press the keys. Esc cancels. Page shortcuts work only while composing."
-msgstr "点击键位后按下快捷键，Esc 取消。翻页键仅在组字时生效。"
+msgid "Select a shortcut and press the new keys. Esc cancels. Set extra paging keys in Candidates."
+msgstr "点击快捷键后按下新键，Esc 取消。辅助翻页键可在「候选」中设置。"
 
 msgctxt "InputPage"
 msgid "Typing assistance"
@@ -972,6 +1008,10 @@ msgstr "词语"
 msgctxt "MyEntries"
 msgid "e.g. 组屋"
 msgstr "例如 组屋"
+
+msgctxt "Practice"
+msgid "Change page"
+msgstr "翻页"
 
 msgctxt "Practice"
 msgid "Clear"
@@ -1232,6 +1272,10 @@ msgstr "隐私模式"
 msgctxt "Shortcuts"
 msgid "Simplified / Traditional"
 msgstr "简繁切换"
+
+msgctxt "Shortcuts"
+msgid "This key pages in the opposite direction. Check Candidates."
+msgstr "这个键已用于反向翻页，请检查「候选」中的辅助翻页键。"
 
 msgctxt "Shortcuts"
 msgid "Use PgUp, PgDn, - = [ ] , . or a modifier combination."

@@ -3,14 +3,14 @@ import { EntryRow, AppRow, Chevron, ConflictRow, Direction, DomainRow, InputGrou
 import { Header } from "components/header.slint";
 import { Footer } from "components/footer.slint";
 import { GeneralPage } from "pages/general.slint";
-import { Keyboard } from "components/keyboard.slint";
+import { Keyboard, ShortcutBinding } from "components/keyboard.slint";
 import { InputPage } from "pages/input.slint";
 import { DictionaryPage } from "pages/dictionary.slint";
 import { PrivacyPage } from "pages/data.slint";
 import { AppsPage, Preferences, AppOption } from "pages/preferences.slint";
 import { AboutPage } from "pages/about.slint";
 import { Dictionary, EntryDraft, EntryChange } from "components/entries.slint";
-export { EntryRow, EntryDraft, EntryChange, Dictionary, AppRow, ConflictRow, DomainRow, InputGroup, SourceIssue, State, Keyboard, Preferences, AppOption, CandidateStyle, StyleIssue }
+export { EntryRow, EntryDraft, EntryChange, Dictionary, AppRow, ConflictRow, DomainRow, InputGroup, SourceIssue, State, Keyboard, ShortcutBinding, Preferences, AppOption, CandidateStyle, StyleIssue }
 
 export component SettingsWindow inherits Window {
     title: @tr("Quills · Settings");

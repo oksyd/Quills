@@ -1,6 +1,6 @@
 import { LineEdit, Button } from "std-widgets.slint";
 import { Action, Help, Setting, State } from "../components/common.slint";
-import { Keyboard } from "../components/keyboard.slint";
+import { Keyboard, ShortcutBinding } from "../components/keyboard.slint";
 
 export component KeyDiagram inherits VerticalLayout {
     private property <[string]> labels: Keyboard.keycaps(State.scheme);
@@ -186,14 +186,15 @@ component BindingAction inherits Action {
 }
 
 export component Shortcuts inherits VerticalLayout {
-    private property <[string]> bindings: Keyboard.bindings(State.shortcuts);
+    private property <[ShortcutBinding]> bindings: Keyboard.bindings(State.shortcuts);
     private property <[string]> labels: [
         @tr("Chinese / English"), @tr("Simplified / Traditional"), @tr("Chinese / English punctuation"),
         @tr("Half / Full width"), @tr("Private mode"), @tr("Previous page"), @tr("Next page")
     ];
-    private property <[string]> defaults: Keyboard.bindings("mode=Shift");
     private property <int> failed: -1;
     private property <int> reason;
+    private property <int> page-keys: State.page-keys;
+    changed page-keys => { if root.reason == -2 { root.failed = -1; } }
     spacing: 9px;
     function assign(index: int, key: string, flags: int) {
         root.reason = Keyboard.assign(index, key, flags);
@@ -208,14 +209,14 @@ export component Shortcuts inherits VerticalLayout {
                 min-width: State.field-width; horizontal-stretch: 0;
                 spacing: 6px; cross-axis-alignment: center;
                 Recorder {
-                    title: root.labels[i]; binding: root.bindings[i];
+                    title: root.labels[i]; binding: root.bindings[i].label;
                     capture(key, flags) => { root.assign(i, key, flags); }
                 }
-                if root.bindings[i] != "": BindingAction {
+                if root.bindings[i].label != "": BindingAction {
                     title: root.labels[i];
                     activate => { root.assign(i, "Off", 0); }
                 }
-                if root.bindings[i] != root.defaults[i]: BindingAction {
+                if root.bindings[i].modified: BindingAction {
                     title: root.labels[i]; reset: true;
                     activate => { root.assign(i, "Reset", 0); }
                 }
@@ -223,8 +224,8 @@ export component Shortcuts inherits VerticalLayout {
         }
         if root.failed == i: Help {
             color: State.dark ? #f0bf8a : #915410;
-            text: root.reason > 0 ?
-                @tr("Already used by {}.", root.labels[root.reason - 1])
+            text: root.reason == -2 ? @tr("This key pages in the opposite direction. Check Candidates.")
+                : root.reason > 0 ? @tr("Already used by {}.", root.labels[root.reason - 1])
                 : (i >= 5 ? @tr("Use PgUp, PgDn, - = [ ] , . or a modifier combination.")
                     : @tr("Use Shift, Shift+Space or a shortcut with Ctrl, Alt or Super."));
         }

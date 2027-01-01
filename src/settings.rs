@@ -13,7 +13,7 @@ mod window;
 use window::{Page, WindowState};
 
 use crate::{
-    config::{AppRule, Config, Fuzzy, Mode, Scheme},
+    config::{AppRule, Config, Fuzzy, Mode, PageKeys, Scheme},
     engine::{Snapshot, pinyin, session::Session},
     paths::{self, AppPaths},
     platform,
@@ -170,6 +170,7 @@ fn fill_input(s: &State, c: &Config, only: Option<InputGroup>) {
     }
     if include(InputGroup::Candidates) {
         s.set_count(c.page_size as i32);
+        s.set_page_keys(c.effective_page_keys() as i32);
         s.set_layout(if c.follow_panel {
             0
         } else if c.vertical {
@@ -266,6 +267,11 @@ fn read(s: &State, mut c: Config) -> Result<Config> {
         in_ing: s.get_fuzzy_in(),
     };
     c.page_size = s.get_count() as usize;
+    let selected = keys::page_keys(s.get_page_keys());
+    // Editing a primary shortcut must not silently change the selected pair.
+    if c.page_keys != Some(selected) {
+        c.page_keys = (selected != PageKeys::default_for(&c.shortcuts)).then_some(selected);
+    }
     c.follow_panel = s.get_layout() == 0;
     if !c.follow_panel {
         c.vertical = s.get_layout() == 2;
@@ -545,7 +551,11 @@ impl Ui {
                 if page == Page::Dictionaries {
                     self.draft.borrow_mut().inactive_domains.clear();
                 }
-                fill(s, &Config::default(), Some(page));
+                let mut defaults = Config::default();
+                if page == Page::Input && s.get_reset_group() == InputGroup::Candidates {
+                    defaults.shortcuts = parse_pairs(s.get_shortcuts())?;
+                }
+                fill(s, &defaults, Some(page));
                 s.set_confirm("".into());
                 s.set_notice("".into());
                 return self.save(s, "autosave");

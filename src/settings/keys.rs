@@ -1,7 +1,7 @@
 //! Present keyboard choices without exposing the on-disk config syntax.
-use super::{Keyboard, SettingsWindow, State, pairs, parse_pairs, scheme};
+use super::{Keyboard, SettingsWindow, ShortcutBinding, State, pairs, parse_pairs, scheme};
 use crate::{
-    config::{self, Config, SHORTCUT_ACTIONS, Scheme},
+    config::{self, Config, PageKeys, SHORTCUT_ACTIONS, Scheme},
     engine::pinyin,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, platform::Key};
@@ -18,16 +18,41 @@ fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     ))
 }
 
+pub(super) fn page_keys(index: i32) -> PageKeys {
+    match index {
+        0 => PageKeys::MinusEquals,
+        1 => PageKeys::Brackets,
+        2 => PageKeys::CommaPeriod,
+        _ => PageKeys::Off,
+    }
+}
+
+fn bindings(map: &Map) -> [ShortcutBinding; SHORTCUT_ACTIONS.len()] {
+    let defaults = Config::default().shortcuts;
+    SHORTCUT_ACTIONS.map(|name| {
+        let label = config::binding(map, name)
+            .unwrap_or_default()
+            .replace("Comma", ",")
+            .replace("Plus", "+");
+        ShortcutBinding {
+            label: label.into(),
+            modified: map.get(name) != defaults.get(name),
+        }
+    })
+}
+
 pub(super) fn install(window: &SettingsWindow) {
     let keyboard = window.global::<Keyboard>();
     keyboard.on_bindings(|text| {
         let map = parse_pairs(text).unwrap_or_default();
-        strings(SHORTCUT_ACTIONS.map(|name| {
-            config::binding(&map, name)
-                .unwrap_or_default()
-                .replace("Comma", ",")
-                .replace("Plus", "+")
-        }))
+        ModelRc::new(VecModel::from(Vec::from(bindings(&map))))
+    });
+    keyboard.on_paging_conflict(|text, index| {
+        let map = parse_pairs(text).unwrap_or_default();
+        page_keys(index)
+            .conflict(&map)
+            .map(|key| key.to_string().into())
+            .unwrap_or_default()
     });
     let weak = window.as_weak();
     keyboard.on_assign(move |index, key, mods| {
@@ -40,6 +65,9 @@ pub(super) fn install(window: &SettingsWindow) {
         };
         match assign(&mut map, index as usize, key.as_str(), mods as u8) {
             Ok(()) => {
+                if page_keys(state.get_page_keys()).conflict(&map).is_some() {
+                    return -2;
+                }
                 state.set_shortcuts(pairs(&map));
                 0
             }
@@ -226,6 +254,24 @@ fn remap(cfg: &mut Config, syllable: &str, code: &str, swap: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paging_labels_follow_explicit_assignments_and_resets() {
+        let mut map = Config::default().shortcuts;
+        let defaults = bindings(&map);
+        assert_eq!(defaults[5].label, "PageUp");
+        assert_eq!(defaults[6].label, "PageDown");
+        assign(&mut map, 5, "=", 0).unwrap();
+        let changed = bindings(&map);
+        assert_eq!(changed[5].label, "=");
+        assert_eq!(changed[6].label, "PageDown");
+        assert!(changed[5].modified && !changed[6].modified);
+        assign(&mut map, 5, "Off", 0).unwrap();
+        assert_eq!(bindings(&map)[5].label, "");
+        assert_eq!(bindings(&map)[6].label, "PageDown");
+        assign(&mut map, 5, "Reset", 0).unwrap();
+        assert_eq!(bindings(&map), defaults);
+    }
 
     #[test]
     fn recording_and_reverting_never_overwrite_another_shortcut() {

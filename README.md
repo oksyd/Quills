@@ -46,8 +46,11 @@ Tap **Shift** with no pending input to switch between Chinese (**翎**) and Engl
 | --- | --- |
 | Space or a displayed number | Select the highlighted or numbered candidate |
 | ↑ / ↓ | Move the highlight |
-| Page Up / Page Down | Change candidate pages |
+| Page Up or `-` | Previous candidate page |
+| Page Down or `=` | Next candidate page |
 | Enter / Esc | Insert the original keystrokes or cancel |
+
+In **Input → Candidates**, choose `-` and `=`, `[` and `]`, or `,` and `.` as extra paging keys. **Off** keeps your primary shortcuts. Change those in **Input → Shortcuts**. On the first page, `-` still works in names like `git-branch`.
 
 ## GNOME Shell
 

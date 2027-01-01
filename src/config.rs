@@ -82,6 +82,9 @@ pub struct Config {
     pub correction: bool,
     pub technical: bool,
     pub page_size: usize,
+    /// Older profiles with custom page keys keep just those bindings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_keys: Option<PageKeys>,
     pub annotations: bool,
     pub completion: bool,
     pub rerank: bool,
@@ -119,6 +122,7 @@ impl Default for Config {
             correction: true,
             technical: true,
             page_size: 5,
+            page_keys: None,
             annotations: false,
             completion: false,
             rerank: false,
@@ -141,6 +145,11 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn effective_page_keys(&self) -> PageKeys {
+        self.page_keys
+            .unwrap_or_else(|| PageKeys::default_for(&self.shortcuts))
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (3..=9).contains(&self.page_size),
@@ -158,6 +167,13 @@ impl Config {
             tr!("The default mode must be chinese or english")
         );
         validate_shortcuts(&self.shortcuts)?;
+        ensure!(
+            self.effective_page_keys()
+                .conflict(&self.shortcuts)
+                .is_none(),
+            "{}",
+            tr!("Extra paging keys conflict with a page shortcut")
+        );
         for id in self.apps.keys() {
             ensure!(
                 !id.trim().is_empty() && id.len() <= 200 && !id.contains(char::is_control),
@@ -370,6 +386,44 @@ pub fn binding<'a>(map: &'a BTreeMap<String, String>, action: &str) -> Option<&'
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageKeys {
+    MinusEquals,
+    Brackets,
+    CommaPeriod,
+    Off,
+}
+
+impl PageKeys {
+    pub fn default_for(shortcuts: &BTreeMap<String, String>) -> Self {
+        if shortcuts.contains_key("page_up") || shortcuts.contains_key("page_down") {
+            Self::Off
+        } else {
+            Self::MinusEquals
+        }
+    }
+
+    pub fn pair(self) -> Option<(char, char)> {
+        match self {
+            Self::MinusEquals => Some(('-', '=')),
+            Self::Brackets => Some(('[', ']')),
+            Self::CommaPeriod => Some((',', '.')),
+            Self::Off => None,
+        }
+    }
+
+    pub fn conflict(self, shortcuts: &BTreeMap<String, String>) -> Option<char> {
+        let (prev, next) = self.pair()?;
+        [("page_up", next), ("page_down", prev)]
+            .into_iter()
+            .find_map(|(action, key)| {
+                (binding(shortcuts, action).and_then(shortcut) == Some((0, ShortcutKey::Char(key))))
+                    .then_some(key)
+            })
+    }
+}
+
 pub fn validate_shortcuts(map: &BTreeMap<String, String>) -> Result<()> {
     ensure!(
         map.keys()
@@ -504,6 +558,28 @@ mod tests {
         assert_eq!(binding(&c.shortcuts, "page_up"), None);
         assert_eq!(binding(&c.shortcuts, "page_down"), Some("="));
         assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn extra_page_keys_preserve_custom_shortcuts_and_reject_reversed_bindings() {
+        let legacy = Config::parse("[shortcuts]\npage_up='Off'").unwrap();
+        assert_eq!(legacy.effective_page_keys(), PageKeys::Off);
+        let custom =
+            Config::parse("page_keys='brackets'\n[shortcuts]\npage_up='Ctrl+]'\npage_down='Off'")
+                .unwrap();
+        assert_eq!(custom.effective_page_keys(), PageKeys::Brackets);
+        assert_eq!(
+            Config::parse(&toml::to_string(&custom).unwrap()).unwrap(),
+            custom
+        );
+        for (keys, binding) in [
+            ("brackets", "page_up=']'"),
+            ("brackets", "page_down='['"),
+            ("minus_equals", "page_up='='"),
+            ("comma_period", "page_down='Comma'"),
+        ] {
+            assert!(Config::parse(&format!("page_keys='{keys}'\n[shortcuts]\n{binding}")).is_err());
+        }
     }
 
     #[test]
