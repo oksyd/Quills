@@ -158,6 +158,16 @@ impl Database {
         Ok(())
     }
 
+    pub fn forget(&mut self, key: &str) -> Result<u64> {
+        self.conn
+            .query_row(
+                "DELETE FROM word_stats WHERE key=? RETURNING count",
+                [key],
+                |row| row.get(0),
+            )
+            .context(tr!("Entry not found"))
+    }
+
     pub fn execute(&mut self, request: Request, cfg: &Config) -> Result<Reply> {
         match request {
             Request::Search { query, section } => {

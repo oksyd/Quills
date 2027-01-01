@@ -140,6 +140,7 @@ impl Ranker<'_> {
         }
         self.transition(self.left(prev), self.right(text))
     }
+
     pub(super) fn transition(&self, left: Edge, right: Edge) -> f32 {
         let (a, b, c, d) = (left.far, left.near, right.near, right.far);
         if !self.model.available() || !super::pinyin::is_han(b) || !super::pinyin::is_han(c) {
@@ -212,6 +213,32 @@ fn headword(weight: f32) -> f32 {
     }
 }
 
+fn placement_verb(c: char) -> bool {
+    "放留住坐站写寫贴貼挂掛装裝存".contains(c)
+}
+
+/// Latin names are absent from the character model. Prefer constructions
+/// that take a noun between their two halves. A complete sentence can also
+/// supply weak evidence from the character transition across the name.
+pub(super) fn across_name([a, b]: [char; 2], after: &str, transition: f32) -> f32 {
+    if b == '在' && after.starts_with(['里', '裡', '中', '上', '下', '内', '內']) {
+        return if placement_verb(a) { 15. } else { 6. };
+    }
+    let mut score = transition.clamp(-4., 5.);
+    if "这這那哪一两兩每几幾".contains(a) && "个個段份条條款行台本套项項种種篇".contains(b)
+    {
+        score += 8.;
+    }
+    if b == '用'
+        && after.starts_with([
+            '写', '寫', '读', '讀', '做', '编', '編', '建', '调', '調', '查', '改', '画', '畫',
+        ])
+    {
+        score += 6.;
+    }
+    score
+}
+
 pub(super) fn sequential_actions(text: &str) -> bool {
     let Some((before, rest)) = text.split_once('先') else {
         return false;
@@ -225,11 +252,7 @@ pub(super) fn sequential_actions(text: &str) -> bool {
         return false;
     };
     // A location after a placement verb is much more likely to need 在.
-    !action.is_empty()
-        && !next.is_empty()
-        && !action.ends_with([
-            '放', '留', '住', '坐', '站', '写', '寫', '贴', '貼', '挂', '掛', '装', '裝',
-        ])
+    !action.is_empty() && !next.is_empty() && !action.ends_with(placement_verb)
 }
 
 #[cfg(test)]

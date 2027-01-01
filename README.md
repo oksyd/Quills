@@ -48,7 +48,12 @@ Tap **Shift** with no pending input to switch between Chinese (**翎**) and Engl
 | ↑ / ↓ | Move the highlight |
 | Page Up or `-` | Previous candidate page |
 | Page Down or `=` | Next candidate page |
+| Shift+F10 or Menu | Open actions for the highlighted candidate |
 | Enter / Esc | Insert the original keystrokes or cancel |
+
+The candidate menu lets you pin, move down or hide a word, clear its usage history or insert its first or last character. **Esc** returns to the list. Reopen the menu before editing the input to undo the last ranking change.
+
+Digits in versions such as `Ubuntu26.04` stay in the text. Use **↑ / ↓** and **Space** to choose a candidate. For an account name like `user1`, choose **Type as plain text** before typing the digit. **Enter** inserts the text and resumes Pinyin.
 
 In **Input → Candidates**, choose `-` and `=`, `[` and `]`, or `,` and `.` as extra paging keys. **Off** keeps your primary shortcuts. Change those in **Input → Shortcuts**. On the first page, `-` still works in names like `git-branch`.
 
@@ -58,7 +63,9 @@ On GNOME Shell 50, turn on **Input → Candidates → Quills candidate style** f
 
 ## Updates
 
-Open **About → Check for updates** to check GitHub Releases. The installed app can download stable updates daily and asks before installation. Preview builds can only check versions manually.
+Open **About → Check for updates** to check GitHub Releases. Automatic updates can download stable releases daily. Select **Install** and approve the system prompt if asked. Sign out and back in after installation.
+
+In-app installation requires PackageKit. If it is unavailable, follow [Quick start](#quick-start) to upgrade manually. Preview builds can only check versions.
 
 For updates through an HTTP proxy, enter `host:port` or `http://host:port` without credentials in **About → HTTP proxy**. Leave it blank to use the proxy environment variables.
 

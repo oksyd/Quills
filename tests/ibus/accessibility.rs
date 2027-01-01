@@ -759,7 +759,10 @@ async fn check_controls(check: Check) -> Result<()> {
     let vertical = label(["竖排", "Vertical"]);
     let no_extra_keys = label(["关闭辅助翻页键", "No extra paging keys"]);
     let brackets = label(["方括号", "Brackets"]);
-    let hint = label(["按数字键选词", "Number keys select a candidate."]);
+    let hint = label([
+        "数字选词 · Shift+F10 管理候选",
+        "Numbers select · Shift+F10 for actions",
+    ]);
     let basic = label(["重置基础输入", "Reset basic input"]);
     let candidates = label(["重置候选", "Reset candidates"]);
     let confirm = label(["确认恢复默认", "Confirm reset"]);

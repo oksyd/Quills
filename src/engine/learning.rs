@@ -1,4 +1,5 @@
 use super::dictionary::Lexicon;
+use crate::config::Scheme;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 
@@ -33,6 +34,21 @@ pub enum Preference {
     Hide,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankChange {
+    pub scheme: Scheme,
+    pub input: String,
+    pub key: String,
+    pub before: Preference,
+    pub after: Preference,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CandidateEdit {
+    Rank(RankChange),
+    Forget(String),
+}
+
 // Snapshots can stay alive for the entire composition in several windows.
 // A confirmation copies only the buckets containing the selected words.
 const BUCKETS: usize = 128;
@@ -55,6 +71,17 @@ impl StatIndex {
     }
     pub fn set(&mut self, key: String, stat: Stat) {
         Arc::make_mut(&mut self.0[Self::bucket(&key)]).insert(key, stat);
+    }
+    /// New confirmations can arrive while the writer deletes an old count.
+    /// Keep those events and their timestamp in the live snapshot.
+    pub fn forget(&mut self, key: &str, count: u64) {
+        let bucket = Arc::make_mut(&mut self.0[Self::bucket(key)]);
+        if let Some(stat) = bucket.get_mut(key) {
+            stat.count = stat.count.saturating_sub(count);
+            if stat.count == 0 {
+                bucket.remove(key);
+            }
+        }
     }
     #[cfg(test)]
     pub fn len(&self) -> usize {

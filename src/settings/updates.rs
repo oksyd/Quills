@@ -1,12 +1,12 @@
 use super::{State, Ui};
-use crate::updates::{self, Operation, Progress, Status, proxy};
+use crate::updates::{self, InstallError, Operation, Progress, Status, proxy};
 use anyhow::{Context, Result};
 use reqx::prelude::ErrorCode;
 use slint::ComponentHandle;
 
 fn display(s: &State, status: Status) {
     let version = match &status {
-        Status::Available(v) | Status::Ready(v) => v.to_string(),
+        Status::Available(v) | Status::Ready(v) | Status::InstallFailed(v, _) => v.to_string(),
         _ => String::new(),
     };
     s.set_update_version(version.into());
@@ -16,12 +16,11 @@ fn display(s: &State, status: Status) {
         Status::Current => tr!("Quills is up to date."),
         Status::Available(v) => &tf!("Version {} is available.", v),
         Status::Ready(_) => tr!("Downloaded. Ready to install."),
-        Status::InstallerOpened => {
-            tr!("Complete installation in the system installer, then sign in again.")
+        Status::Installed(version) => {
+            s.set_installed_version(version.to_string().into());
+            ""
         }
-        Status::InstallerUnavailable => {
-            tr!("Could not open the installer. Install the DEB from GitHub Releases manually.")
-        }
+        Status::InstallFailed(_, error) => &install_failure(error),
     };
     s.set_update_status(message.into());
 }
@@ -30,9 +29,34 @@ fn progress(s: &State, stage: Progress) {
     let message = match stage {
         Progress::Downloading(percent) => tf!("Downloading… {}%", percent),
         Progress::Verifying => tr!("Verifying the package…").to_owned(),
-        Progress::OpeningInstaller => tr!("Opening the installer…").to_owned(),
+        Progress::Installing => tr!("Installing… Approve the system prompt if asked.").to_owned(),
     };
     s.set_update_status(message.into());
+}
+
+fn install_failure(error: InstallError) -> String {
+    match error {
+        InstallError::Unavailable => {
+            tr!("PackageKit is unavailable. Install the DEB from GitHub Releases manually.")
+        }
+        InstallError::NotAuthorized => tr!("Installation needs administrator approval."),
+        InstallError::Cancelled => tr!("Installation cancelled. The update was saved."),
+        InstallError::Busy => tr!("The package manager is busy. Try again later."),
+        InstallError::Dependencies => {
+            tr!("Required packages could not be installed. Check your software sources.")
+        }
+        InstallError::NoSpace => tr!("Free up disk space and try again."),
+        InstallError::InvalidFile => tr!("PackageKit could not read the downloaded DEB."),
+        InstallError::Interrupted => {
+            tr!("Lost contact with PackageKit. Check the installed version before retrying.")
+        }
+        InstallError::Request(name) => return tf!("PackageKit rejected the request ({}).", name),
+        InstallError::Backend(code) => {
+            return tf!("Installation failed (PackageKit error {}).", code);
+        }
+        InstallError::Exit(code) => return tf!("Installation stopped (PackageKit exit {}).", code),
+    }
+    .to_owned()
 }
 
 fn failure(error: &anyhow::Error) -> &'static str {
@@ -72,7 +96,10 @@ pub(super) fn request(ui: &Ui, s: &State, action: &str) -> Result<()> {
     if s.get_update_busy() {
         return Ok(());
     }
-    let installed = updates::supported();
+    // dpkg replaces the running executable. Keep the success notice and
+    // preference controls when revisiting About in this window.
+    let updated = !s.get_installed_version().is_empty();
+    let installed = updated || updates::supported();
     if action == "update-status" {
         s.set_update_supported(installed);
         s.set_update_enabled(installed && updates::enabled(&ui.paths));
@@ -86,6 +113,9 @@ pub(super) fn request(ui: &Ui, s: &State, action: &str) -> Result<()> {
                     tr!("Cannot read the update proxy. Enter a new address.").into(),
                 ),
             }
+        }
+        if updated {
+            return Ok(());
         }
         display(
             s,
@@ -104,6 +134,9 @@ pub(super) fn request(ui: &Ui, s: &State, action: &str) -> Result<()> {
         updates::set_enabled(&ui.paths, action == "update-on")
             .context(tr!("Could not save the update preference."))?;
         s.set_update_enabled(action == "update-on");
+    }
+    if updated {
+        return Ok(());
     }
     let op = match action {
         "update-check" => Operation::Check,

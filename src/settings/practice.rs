@@ -73,7 +73,7 @@ impl Ui {
             };
             let snap = Snapshot::new(draft.clone(), Some(res));
             let mut session = Session::new(&snap);
-            session.practice = true;
+            session.read_only = true;
             *practice = Some((snap, session));
         }
         let (snap, session) = practice.as_mut().unwrap();

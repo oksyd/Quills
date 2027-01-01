@@ -8,6 +8,7 @@ pub mod neural;
 pub mod pinyin;
 mod ranking;
 pub mod session;
+mod technical;
 
 use crate::config::Config;
 use anyhow::Result;

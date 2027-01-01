@@ -32,6 +32,7 @@ export global State {
     out property <bool> update-available: self.update-supported && self.update-version != "";
     in-out property <string> update-status;
     in-out property <string> update-version;
+    in-out property <string> installed-version;
     in-out property <string> update-proxy;
     in-out property <bool> proxy-dirty;
     in-out property <string> proxy-error;

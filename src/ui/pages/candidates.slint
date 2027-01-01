@@ -72,7 +72,7 @@ component CandidateExample inherits Rectangle {
             text: State.layout == 0 ? @tr("System layout · example") : @tr("Candidate preview");
             font-weight: 600; color: State.muted; horizontal-stretch: 1;
         }
-        Help { text: @tr("Number keys select a candidate."); }
+        Help { text: @tr("Numbers select · Shift+F10 for actions"); }
     }
     Text {
         text: "ni"; x: State.vertical ? popup.x : popup.x - self.width - 12px;

@@ -101,6 +101,106 @@ async fn registered_input_context() -> Result<()> {
     timeout(Duration::from_secs(25), exercise()).await?
 }
 
+async fn next_choices(stream: &mut zbus::proxy::SignalStream<'_>) -> Result<Vec<String>> {
+    let message = timeout(Duration::from_secs(3), stream.next())
+        .await?
+        .context("missing candidate update")?;
+    let body = message.body();
+    let (Variant::Structure(table), true) = body.deserialize::<(Variant<'_>, bool)>()? else {
+        anyhow::bail!("expected a visible lookup table");
+    };
+    let Variant::Array(items) = &table.fields()[7] else {
+        anyhow::bail!("missing candidate array");
+    };
+    items
+        .inner()
+        .iter()
+        .map(|item| {
+            let Variant::Variant(value) = item else {
+                anyhow::bail!("missing candidate")
+            };
+            let Variant::Structure(text) = value.as_ref() else {
+                anyhow::bail!("missing candidate text")
+            };
+            let Variant::Str(label) = &text.fields()[2] else {
+                anyhow::bail!("missing candidate label")
+            };
+            Ok(label.to_string())
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn candidate_actions_in_the_native_lookup_table() -> Result<()> {
+    timeout(Duration::from_secs(20), exercise_candidate_actions()).await?
+}
+
+async fn exercise_candidate_actions() -> Result<()> {
+    let rig = launch(false).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let key = |symbol| process(&rig.bus, &rig.ctx, symbol);
+    let mut updates = ctx.receive_signal("UpdateLookupTable").await?;
+    for ch in b"ni" {
+        assert!(key((*ch).into()).await?);
+        next_choices(&mut updates).await?;
+    }
+    assert!(key(0xff54).await?);
+    let original = next_choices(&mut updates).await?;
+    assert_eq!(original[0], "你");
+    let handled: bool = ctx
+        .call("ProcessKeyEvent", &(0xffc7u32, 0u32, 1u32))
+        .await?;
+    assert!(handled);
+    let menu = next_choices(&mut updates).await?;
+    assert_eq!(menu, ["Pin", "Move down", "Hide", "Type as plain text"]);
+    assert!(key(0xff1b).await?);
+    assert_eq!(next_choices(&mut updates).await?, original);
+    assert!(key(0xff67).await?);
+    assert_eq!(next_choices(&mut updates).await?, menu);
+    assert!(key(b'1'.into()).await?);
+    // First the old numbering while SQLite is busy, then the saved preference.
+    assert_eq!(next_choices(&mut updates).await?, original);
+    let updated = next_choices(&mut updates).await?;
+    assert_eq!(updated[0], original[1]);
+    assert!(key(0xff67).await?);
+    let menu = next_choices(&mut updates).await?;
+    assert_eq!(menu[0], "Unpin");
+    assert_eq!(menu.last().unwrap(), "Undo last change");
+    assert!(key(b'5'.into()).await?);
+    assert_eq!(next_choices(&mut updates).await?, updated);
+    assert_eq!(next_choices(&mut updates).await?, original);
+    drop(updates);
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    assert!(key(32).await?);
+    expect_commit(&rig.ctx, &mut stream, "你").await?;
+    drop(stream);
+    for ch in b"yongRust1.101.0bianyi" {
+        assert!(key((*ch).into()).await?);
+    }
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    assert!(key(32).await?);
+    expect_commit(&rig.ctx, &mut stream, "用Rust1.101.0编译").await?;
+    drop(stream);
+    for ch in b"user" {
+        assert!(key((*ch).into()).await?);
+    }
+    assert!(key(0xff67).await?);
+    assert!(key(0xff57).await?);
+    assert!(key(0xff0d).await?);
+    for ch in b"1@example.org" {
+        assert!(key((*ch).into()).await?);
+    }
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    assert!(key(0xff0d).await?);
+    expect_commit(&rig.ctx, &mut stream, "user1@example.org").await?;
+    for ch in b"nihao1" {
+        assert!(key((*ch).into()).await?);
+    }
+    expect_commit(&rig.ctx, &mut stream, "你好").await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires private IBus and D-Bus daemons"]
 async fn input_mode_indicator_follows_shift_and_menu_activation() -> Result<()> {

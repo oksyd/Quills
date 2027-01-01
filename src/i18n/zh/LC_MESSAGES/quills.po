@@ -24,6 +24,10 @@ msgid "Check for updates"
 msgstr "检查更新"
 
 msgctxt "AboutPage"
+msgid "Update installed. Sign out and back in to use it."
+msgstr "更新已安装，注销后重新登录即可使用新版本。"
+
+msgctxt "AboutPage"
 msgid "Choose file"
 msgstr "选择文件"
 
@@ -176,8 +180,8 @@ msgid "Candidate preview"
 msgstr "排列预览"
 
 msgctxt "CandidateExample"
-msgid "Number keys select a candidate."
-msgstr "按数字键选词"
+msgid "Numbers select · Shift+F10 for actions"
+msgstr "数字选词 · Shift+F10 管理候选"
 
 msgctxt "CandidateExample"
 msgid "System layout · example"

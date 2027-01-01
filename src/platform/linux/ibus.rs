@@ -54,27 +54,34 @@ fn styled_text(s: &str, pending: usize) -> Value {
 }
 
 fn lookup(session: &Session) -> Value {
+    if let Some(menu) = &session.menu {
+        let entries: Vec<_> = menu.labels().map(|label| text(&label)).collect();
+        return table(entries.len(), menu.cursor, 1, entries);
+    }
     let cfg = session.config();
     let candidates: Vec<_> = session
         .candidates
         .iter()
         .map(|c| text(&c.label(cfg.annotations)))
         .collect();
-    let labels: Vec<_> = (1..=cfg.page_size)
-        .map(|n| text(&format!("{n}.")))
-        .collect();
+    let orientation = if cfg.follow_panel {
+        2
+    } else {
+        i32::from(cfg.vertical)
+    };
+    table(cfg.page_size, session.highlight, orientation, candidates)
+}
+
+fn table(size: usize, cursor: usize, orientation: i32, candidates: Vec<Value>) -> Value {
+    let labels: Vec<_> = (1..=size).map(|n| text(&format!("{n}."))).collect();
     Variant::from((
         "IBusLookupTable",
         Attachments::new(),
-        cfg.page_size as u32,
-        session.highlight as u32,
+        size as u32,
+        cursor as u32,
         true,
         false,
-        if cfg.follow_panel {
-            2i32
-        } else {
-            i32::from(cfg.vertical)
-        },
+        orientation,
         candidates,
         labels,
     ))
@@ -93,7 +100,7 @@ fn properties(session: &Session) -> (Value, Value) {
             text(title),
             "",
             text(title),
-            key != INPUT_MODE || enabled,
+            key != INPUT_MODE || session.can_switch_mode(),
             true,
             u32::from(active),
             property_list(vec![]),
@@ -214,14 +221,16 @@ impl Context {
             .emit(
                 ENGINE,
                 "UpdateLookupTable",
-                &(lookup(s), !s.candidates.is_empty()),
+                &(lookup(s), s.menu.is_some() || !s.candidates.is_empty()),
             )
             .await?;
+        let title = s.menu.as_ref().map(|menu| menu.title(s));
+        let hint = title.as_deref().or(s.hint);
         emitter
             .emit(
                 ENGINE,
                 "UpdateAuxiliaryText",
-                &(text(s.hint.unwrap_or_default()), s.hint.is_some()),
+                &(text(hint.unwrap_or_default()), hint.is_some()),
             )
             .await
     }
@@ -257,32 +266,6 @@ impl Context {
             self.service.remember(id, self.session.mode);
         }
     }
-    async fn dispatch(&mut self, key: Key, mods: u8, e: &SignalEmitter<'_>) -> zbus::Result<bool> {
-        let snap = self.service.view();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let previous = self.session.composing();
-        let old_mode = self.session.mode;
-        let action = self.session.handle(key, mods, now, &snap);
-        if let Some(commit) = action.commit {
-            e.emit(ENGINE, "CommitText", &(text(&commit),)).await?;
-            self.service
-                .learn(action.learned, now / 1000, snap.personal.generation);
-        }
-        if action.mode_changed {
-            if old_mode != self.session.mode {
-                self.remember();
-            }
-            self.menu(e).await?;
-        }
-        self.sync_surrounding(e).await?;
-        if action.handled || (previous && !self.session.composing()) {
-            self.render(e).await?;
-        }
-        Ok(action.handled)
-    }
     async fn content(
         &mut self,
         purpose: u32,
@@ -290,10 +273,10 @@ impl Context {
         e: &SignalEmitter<'_>,
     ) -> zbus::Result<()> {
         let was_private = self.session.private();
-        let was_enabled = self.session.input_enabled();
+        let was_enabled = self.session.can_switch_mode();
         self.session
             .set_content(matches!(purpose, 8 | 9), hints & (1 << 11) != 0);
-        if self.session.private() != was_private || self.session.input_enabled() != was_enabled {
+        if self.session.private() != was_private || self.session.can_switch_mode() != was_enabled {
             self.menu(e).await?;
         }
         self.sync_surrounding(e).await?;
@@ -350,6 +333,60 @@ impl Lifecycle {
 
 struct Engine(Arc<Mutex<Context>>);
 
+impl Engine {
+    async fn dispatch(&self, key: Key, mods: u8, e: &SignalEmitter<'_>) -> zbus::Result<bool> {
+        let mut ctx = self.0.lock().await;
+        let snap = ctx.service.view();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let previous = ctx.session.composing();
+        let old_mode = ctx.session.mode;
+        ctx.session.read_only = !ctx.service.writable();
+        let action = ctx.session.handle(key, mods, now, &snap);
+        if let Some(edit) = action.edit {
+            let version = ctx.session.version;
+            let receiver = ctx.service.edit(&edit, snap.personal.generation);
+            let weak = Arc::downgrade(&self.0);
+            let emitter = e.to_owned();
+            tokio::spawn(async move {
+                let saved = match receiver {
+                    Ok(rx) => matches!(rx.await, Ok(Ok(()))),
+                    Err(_) => false,
+                };
+                let Some(context) = weak.upgrade() else {
+                    return;
+                };
+                let mut ctx = context.lock().await;
+                let latest = ctx.service.view();
+                if ctx
+                    .session
+                    .edit_finished(version, *edit, saved, &latest, now / 1000)
+                {
+                    let _ = ctx.render(&emitter).await;
+                }
+            });
+        }
+        if let Some(commit) = action.commit {
+            e.emit(ENGINE, "CommitText", &(text(&commit),)).await?;
+            ctx.service
+                .learn(action.learned, now / 1000, snap.personal.generation);
+        }
+        if action.mode_changed {
+            if old_mode != ctx.session.mode {
+                ctx.remember();
+            }
+            ctx.menu(e).await?;
+        }
+        ctx.sync_surrounding(e).await?;
+        if action.handled || (previous && !ctx.session.composing()) {
+            ctx.render(e).await?;
+        }
+        Ok(action.handled)
+    }
+}
+
 fn translate(key: u32, state: u32) -> Option<(Key, u8)> {
     let release = state & (1 << 30) != 0;
     let mods = (state & 1) as u8
@@ -382,6 +419,8 @@ fn translate(key: u32, state: u32) -> Option<(Key, u8)> {
         0xff54 => Key::Down,
         0xff55 => Key::PageUp,
         0xff56 => Key::PageDown,
+        0xffc7 if mods == 1 => Key::Menu(None), // Shift+F10
+        0xff67 if mods == 0 => Key::Menu(None),
         0x21..=0x7e => Key::Char(key as u8 as char),
         0xffb0..=0xffb9 => Key::Char((key - 0xffb0 + 48) as u8 as char),
         _ => Key::Other,
@@ -401,7 +440,7 @@ impl Engine {
         let Some((key, mods)) = translate(keyval, state) else {
             return Ok(false);
         };
-        Ok(self.0.lock().await.dispatch(key, mods, &e).await?)
+        Ok(self.dispatch(key, mods, &e).await?)
     }
     async fn focus_in(
         &self,
@@ -503,36 +542,28 @@ impl Engine {
         }
     }
     async fn page_up(&self, #[zbus(signal_emitter)] e: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
-        self.0
-            .lock()
-            .await
-            .dispatch(Key::PanelPageUp, 0, &e)
-            .await?;
+        self.dispatch(Key::PanelPageUp, 0, &e).await?;
         Ok(())
     }
     async fn page_down(
         &self,
         #[zbus(signal_emitter)] e: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        self.0
-            .lock()
-            .await
-            .dispatch(Key::PanelPageDown, 0, &e)
-            .await?;
+        self.dispatch(Key::PanelPageDown, 0, &e).await?;
         Ok(())
     }
     async fn cursor_up(
         &self,
         #[zbus(signal_emitter)] e: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        self.0.lock().await.dispatch(Key::Up, 0, &e).await?;
+        self.dispatch(Key::Up, 0, &e).await?;
         Ok(())
     }
     async fn cursor_down(
         &self,
         #[zbus(signal_emitter)] e: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        self.0.lock().await.dispatch(Key::Down, 0, &e).await?;
+        self.dispatch(Key::Down, 0, &e).await?;
         Ok(())
     }
     async fn candidate_clicked(
@@ -542,13 +573,12 @@ impl Engine {
         _state: u32,
         #[zbus(signal_emitter)] e: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        if button == 1 {
-            self.0
-                .lock()
-                .await
-                .dispatch(Key::Click(index as usize), 0, &e)
-                .await?;
-        }
+        let key = match button {
+            1 => Key::Click(index as usize),
+            3 => Key::Menu(Some(index as usize)),
+            _ => return Ok(()),
+        };
+        self.dispatch(key, 0, &e).await?;
         Ok(())
     }
     async fn property_activate(
@@ -569,6 +599,9 @@ impl Engine {
         } else {
             let mut ctx = self.0.lock().await;
             let name = if name == INPUT_MODE { "mode" } else { name };
+            if name == "mode" && !ctx.session.can_switch_mode() {
+                return Ok(());
+            }
             ctx.session.toggle(name);
             if name == "mode" {
                 ctx.remember();

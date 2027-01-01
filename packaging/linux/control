@@ -9,7 +9,7 @@ Depends: ibus (>= 1.5.27), libc6 (>= 2.43), libgcc-s1, libfontconfig1,
  libegl1, libgl1, libwayland-client0, libwayland-egl1,
  libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6,
  libxkbcommon0, libxkbcommon-x11-0
-Recommends: ca-certificates, fonts-noto-cjk, xdg-utils, zenity
+Recommends: ca-certificates, fonts-noto-cjk, packagekit, zenity
 Suggests: gnome-keyring
 Description: Quills offline Chinese Pinyin input method
  Type Chinese and English together with full or abbreviated Pinyin.

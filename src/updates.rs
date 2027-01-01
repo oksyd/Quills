@@ -1,7 +1,10 @@
 //! The service only schedules a child. HTTP runs in that child or Settings.
 //! A local opt-in stays out of dictionary backups, sync and imported settings.
 mod github;
+mod packagekit;
 pub(crate) mod proxy;
+
+pub use packagekit::InstallError;
 
 use crate::paths::{self, AppPaths};
 use anyhow::{Context, Result, ensure};
@@ -42,8 +45,8 @@ pub enum Status {
     Current,
     Available(Version),
     Ready(Version),
-    InstallerOpened,
-    InstallerUnavailable,
+    Installed(Version),
+    InstallFailed(Version, InstallError),
 }
 
 pub fn cached(paths: &AppPaths) -> Status {
@@ -87,7 +90,7 @@ pub enum Operation {
 pub enum Progress {
     Downloading(u8),
     Verifying,
-    OpeningInstaller,
+    Installing,
 }
 
 // A manual lookup in an unpacked build only reads public version metadata.
@@ -142,18 +145,14 @@ pub async fn run(paths: &AppPaths, op: Operation, progress: impl Fn(Progress)) -
     if let Status::Ready(version) = &state {
         match op {
             Operation::Install(requested) if requested == latest && supported() => {
-                progress(Progress::OpeningInstaller);
-                let result = Command::new("/usr/bin/xdg-open")
-                    .arg(dir.join(github::filename(version)))
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
-                return Ok(if result.is_ok_and(|s| s.success()) {
-                    Status::InstallerOpened
-                } else {
-                    Status::InstallerUnavailable
+                let path = dir.join(github::filename(version));
+                progress(Progress::Installing);
+                return Ok(match packagekit::install(&path).await {
+                    Ok(()) => {
+                        let _ = fs::remove_file(path);
+                        Status::Installed(version.clone())
+                    }
+                    Err(error) => Status::InstallFailed(version.clone(), error),
                 });
             }
             Operation::Automatic if Some(version) != previous.as_ref() && enabled(paths) => {
@@ -275,6 +274,8 @@ mod tests {
         set_enabled(&p, true)?;
         background(&p).await?;
         assert!(run(&p, Operation::Check, |_| {}).await.is_err());
+        let install = Operation::Install("1.0.0".into());
+        assert!(run(&p, install, |_| {}).await.is_err());
         assert!(!p.cache_dir.exists());
         Ok(())
     }

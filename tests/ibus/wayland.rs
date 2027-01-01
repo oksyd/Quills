@@ -249,7 +249,10 @@ impl Editor {
         match self {
             Self::Gnome => Ok(desktop("gnome-text-editor", dir)),
             Self::Ptyxis => {
-                let mut terminal = desktop("ptyxis", dir);
+                let mut terminal = desktop("/usr/bin/ptyxis", dir);
+                // The private bus has no user service manager. Keep the
+                // agent from wrapping tee in a systemd-run user scope.
+                terminal.env("PATH", "/usr/libexec");
                 // Ptyxis may keep its window after a foreground process
                 // exits. The lock belongs to tee itself across exec.
                 terminal
@@ -416,6 +419,8 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         if test_extension {
             // Apply the style to an open popup without losing the composition.
             seat.set_candidates_extension(true).await?;
+            seat.shortcut(&[0xffe1], 0xffc7).await?; // Shift+F10
+            seat.key(0xff1b).await?; // Back to the same candidate.
         }
         seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好"]).await?;
@@ -437,6 +442,19 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好", "我去巴刹", "买菜"])
             .await?;
+        if test_extension {
+            // Exercise the unstyled popup too. Take the last character
+            // via the keyboard menu, then type a version without a pause.
+            seat.shortcut(&[0xffe3], b'a'.into()).await?;
+            seat.key(0xff08).await?;
+            seat.type_ascii(b"shenqing").await?;
+            seat.shortcut(&[0xffe1], 0xffc7).await?;
+            seat.key(b'5'.into()).await?;
+            seat.type_ascii(b"shengji").await?;
+            seat.shortcut(&[0xffe1], b'u'.into()).await?;
+            seat.type_ascii(b"buntu26.04 ").await?;
+            app.check(&seat, &file, &["请升级Ubuntu26.04"]).await?;
+        }
         if app == Editor::Ptyxis {
             seat.type_ascii(b"203.0.113.100").await?;
             seat.shortcut(&[0xffe1], b';'.into()).await?;

@@ -11,14 +11,16 @@ export component AboutPage inherits VerticalLayout {
             cross-axis-alignment: center; spacing: 12px;
             VerticalLayout {
                 horizontal-stretch: 1;
-                Section { text: "Quills " + State.version; }
+                Section { text: "Quills " + (State.installed-version != "" ? State.installed-version : State.version); }
                 Help {
-                    text: State.update-status;
+                    text: State.installed-version != ""
+                        ? @tr("Update installed. Sign out and back in to use it.")
+                        : State.update-status;
                     accessible-live-region: polite;
                 }
             }
             if State.update-busy: Spinner { indeterminate: true; width: 20px; height: 20px; }
-            Button {
+            if State.installed-version == "": Button {
                 text: @tr("Check for updates");
                 enabled: root.can-check;
                 clicked => { State.action("update-check"); }

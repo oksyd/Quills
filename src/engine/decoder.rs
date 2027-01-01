@@ -9,7 +9,7 @@ use super::{
     ranking::Ranker,
 };
 use crate::config::{Config, Scheme};
-use std::{collections::HashSet, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 // Keep more alternatives alive between keystrokes than the panel can show.
 const BEAM: usize = 104;
@@ -41,6 +41,45 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    pub(super) fn technical_terms(&self, lex: &Lexicon) -> usize {
+        self.keys
+            .iter()
+            .filter_map(|k| k.split_once('\t'))
+            .filter(|(text, _)| lex.cues.contains(*text))
+            .take(2)
+            .count()
+    }
+
+    // Use dictionary spellings even for traditional output. A different
+    // segmentation of the same word must resolve to the same preference.
+    pub(super) fn preference_key(&self) -> Option<Cow<'_, str>> {
+        match self.keys.as_slice() {
+            [] => None,
+            [single] => Some(Cow::Borrowed(single)),
+            keys => {
+                let mut text = String::new();
+                let mut py = String::new();
+                for key in keys {
+                    let (word, reading) = key.split_once('\t')?;
+                    text.push_str(word);
+                    if !py.is_empty() {
+                        py.push(' ');
+                    }
+                    py.push_str(reading);
+                }
+                Some(Cow::Owned(word_key(&text, &py)))
+            }
+        }
+    }
+
+    pub(super) fn mixed(before: &str, literal: &str, after: &str, end: usize) -> Self {
+        Self {
+            text: format!("{before}{literal}{after}"),
+            kind: Kind::Exact,
+            ..Self::literal("", end)
+        }
+    }
+
     fn literal(s: &str, end: usize) -> Self {
         Self {
             text: s.to_owned(),
@@ -94,6 +133,14 @@ impl Query<'_> {
             }
         }
         0
+    }
+
+    fn name_context<'a>(&self, text: &'a str) -> Option<([char; 2], &'a str)> {
+        let start = text.find(|c: char| c.is_ascii_alphabetic())?;
+        let (before, tail) = text.split_at(start);
+        let len = tail.bytes().take_while(u8::is_ascii).count();
+        let span = self.tech_span(&tail[..len]);
+        (span != 0 && span == len).then(|| (last_two(before), &tail[len..]))
     }
 
     /// Short prefixes such as "sh" can match thousands of codes. Materialize
@@ -266,6 +313,19 @@ impl Query<'_> {
                     -4.
                 };
                 self.exact(lex, input, &code, Kind::Exact, cost, &mut out);
+                // A name can also be two syllables across a word boundary
+                // (de bian in de bian hua). Apply only one ambiguity cost
+                // and keep standalone and explicitly cased names intact.
+                if cost < 0.
+                    && !out.is_empty()
+                    && (1..code.len()).any(|i| {
+                        base.syllables.contains(&code[..i]) && base.syllables.contains(&code[i..])
+                    })
+                {
+                    for name in &mut out {
+                        name.composition_cost += 18.;
+                    }
+                }
             }
         }
         if let Some(p) = self.rank.personal {
@@ -349,6 +409,21 @@ impl Query<'_> {
         }
         if cfg.correction && at_start {
             self.correct(input, &mut out);
+        } else if cfg.correction
+            && (4..=12).contains(&input.len())
+            && matches!(
+                input.as_bytes(),
+                [b'z' | b'c' | b's', b'a' | b'e' | b'i' | b'o' | b'u', ..]
+            )
+            && input.bytes().all(|b| b.is_ascii_lowercase())
+            && !base.syllables.contains(input)
+            && base.codes.contains_key(input)
+        {
+            // A missing h can still leave a valid word. Keep this single
+            // repair in the beam so the following word can disambiguate it.
+            let mut variant = input.to_owned();
+            variant.insert(1, 'h');
+            self.exact(base, input, &variant, Kind::Correction, 15., &mut out);
         }
         out
     }
@@ -366,30 +441,10 @@ impl Query<'_> {
             return;
         }
         items.retain_mut(|item| {
-            let combined;
-            let key: &str = match item.keys.as_slice() {
-                [] => return true,
-                [single] => single,
-                keys => {
-                    // Combine dictionary keys, not the rendered form. This
-                    // also covers a traditional spelling and a path split
-                    // differently after an upgrade.
-                    let mut text = String::new();
-                    let mut py = String::new();
-                    for key in keys {
-                        if let Some((word, reading)) = key.split_once('\t') {
-                            text.push_str(word);
-                            if !py.is_empty() {
-                                py.push(' ');
-                            }
-                            py.push_str(reading);
-                        }
-                    }
-                    combined = word_key(&text, &py);
-                    &combined
-                }
+            let Some(key) = item.preference_key() else {
+                return true;
             };
-            let Some(adjustment) = self.rank.preference(raw, key) else {
+            let Some(adjustment) = self.rank.preference(raw, &key) else {
                 return false;
             };
             item.score += adjustment;
@@ -673,7 +728,7 @@ impl Query<'_> {
     }
 }
 
-fn last_two(text: &str) -> [char; 2] {
+pub(super) fn last_two(text: &str) -> [char; 2] {
     let mut rev = text.chars().rev();
     let b = rev.next().unwrap_or_default();
     [rev.next().unwrap_or_default(), b]
@@ -1030,19 +1085,15 @@ impl Decoder {
                 if c.keys.len() < 2 && !c.text.bytes().any(|b| b.is_ascii_uppercase()) {
                     continue;
                 }
-                let explicit = c
-                    .text
-                    .split(|v: char| !v.is_ascii_alphabetic())
-                    .any(|s| !s.is_empty() && q.tech_span(s) == s.len());
-                let count = c
-                    .keys
-                    .iter()
-                    .filter_map(|k| k.split_once('\t'))
-                    .filter(|(text, _)| lex.cues.contains(*text))
-                    .take(2)
-                    .count();
-                if explicit {
-                    c.score += 7. * count as f32;
+                let count = c.technical_terms(lex);
+                if let Some((before, after)) = q.name_context(&c.text) {
+                    // One cue establishes the domain. Counting every noun
+                    // again favours unrelated strings of technical terms.
+                    if count > 0 {
+                        c.score += 9.;
+                    }
+                    c.score +=
+                        super::ranking::across_name(before, after, q.rank.context(before, after));
                 } else if count >= 2 {
                     c.score += 3.;
                 }

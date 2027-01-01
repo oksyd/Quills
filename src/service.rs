@@ -3,9 +3,13 @@
 mod diagnostics;
 use crate::{
     config::{Config, Mode},
-    engine::{Resources, Snapshot, dictionary::Lexicon, learning::Stat},
+    engine::{
+        Resources, Snapshot,
+        dictionary::Lexicon,
+        learning::{CandidateEdit, Preference, Stat, preference_key},
+    },
     paths::{self, AppPaths},
-    storage::{Reply, Request, Scope, database::Database},
+    storage::{Pref, Record, Reply, Request, Scope, database::Database},
 };
 use anyhow::{Context, Result, bail, ensure};
 use diagnostics::{Event, record};
@@ -35,6 +39,11 @@ enum Work {
         generation: u64,
         keys: Vec<String>,
         now: u64,
+    },
+    Edit {
+        generation: u64,
+        edit: Box<CandidateEdit>,
+        reply: oneshot::Sender<Result<()>>,
     },
     Manage(Box<Request>, oneshot::Sender<Result<Reply>>),
     Stop,
@@ -208,6 +217,26 @@ impl Service {
         *self.0.warning.write() = Some(Warning::Full);
     }
 
+    // Enqueue in keystroke order, even when the caller is still awaiting
+    // the acknowledgement of an earlier edit.
+    pub fn edit(
+        &self,
+        edit: &CandidateEdit,
+        generation: u64,
+    ) -> Result<oneshot::Receiver<Result<()>>> {
+        ensure!(self.writable(), tr!("Write access required"));
+        let (reply, receiver) = oneshot::channel();
+        self.0
+            .tx
+            .try_send(Work::Edit {
+                generation,
+                edit: Box::new(edit.clone()),
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!(tr!("The writer is busy. Try again later")))?;
+        Ok(receiver)
+    }
+
     pub async fn request(&self, request: Request) -> Result<Reply> {
         let (sender, receiver) = oneshot::channel();
         self.0
@@ -366,6 +395,19 @@ fn worker(s: Service, paths: AppPaths, mut db: Option<Database>, rx: Receiver<Wo
                     stat.last = stat.last.max(now);
                 }
             }
+            Ok(Work::Edit {
+                generation,
+                edit,
+                reply,
+            }) => {
+                let _ = reply.send(save_candidate(
+                    &s,
+                    db.as_mut(),
+                    &mut pending,
+                    generation,
+                    *edit,
+                ));
+            }
             Ok(Work::Manage(r, reply)) => {
                 let logging = s.0.view.read().config.diagnostic_log;
                 let result = manage(&s, &paths, db.as_mut(), &mut pending, *r);
@@ -392,6 +434,64 @@ fn worker(s: Service, paths: AppPaths, mut db: Option<Database>, rx: Receiver<Wo
             deadline = Instant::now() + FLUSH;
         }
     }
+}
+
+fn save_candidate(
+    service: &Service,
+    database: Option<&mut Database>,
+    pending: &mut Pending,
+    generation: u64,
+    edit: CandidateEdit,
+) -> Result<()> {
+    let db = database.context(tr!("Write access required"))?;
+    let snap = service.view();
+    ensure!(
+        generation == snap.personal.generation && !snap.config.privacy && snap.config.enabled,
+        tr!("Could not save the change")
+    );
+    // Only the writer changes preferences. Build the replacement outside
+    // the view lock and preserve confirmations that arrive during disk I/O.
+    let mut prefs = snap.personal.prefs.clone();
+    let forgotten = match edit {
+        CandidateEdit::Rank(change) => {
+            let scheme = change.scheme.name();
+            let id = preference_key(scheme, &change.input, &change.key);
+            ensure!(
+                prefs.get(&id).copied().unwrap_or_default() == change.before,
+                tr!("Could not save the change")
+            );
+            let pref = Pref {
+                scheme: scheme.into(),
+                input: change.input,
+                key: change.key,
+                state: change.after,
+            };
+            db.execute(Request::Save(Record::Pref(pref)), &snap.config)?;
+            if change.after == Preference::Normal {
+                Arc::make_mut(&mut prefs).remove(&id);
+            } else {
+                Arc::make_mut(&mut prefs).insert(id, change.after);
+            }
+            None
+        }
+        CandidateEdit::Forget(key) => {
+            pending.flush(Some(db))?;
+            let count = db.forget(&key)?;
+            Some((key, count))
+        }
+    };
+    let revision = {
+        let mut current = service.0.view.write();
+        let personal = Arc::make_mut(&mut current.personal);
+        personal.prefs = prefs;
+        if let Some((key, count)) = forgotten {
+            personal.stats.forget(&key, count);
+        }
+        current.revision = current.revision.wrapping_add(1);
+        current.revision
+    };
+    service.0.changed.send_replace(revision);
+    Ok(())
 }
 
 fn manage(
@@ -632,7 +732,7 @@ mod tests {
     use super::*;
     use crate::{
         engine::session::{Key, Session},
-        storage::{Record, Word},
+        storage::Word,
     };
 
     #[test]
@@ -692,6 +792,63 @@ mod tests {
         let action = s.handle(Key::Space, 0, 10000, &snap);
         assert_eq!(action.commit.as_deref(), Some("你好"));
         service.learn(action.learned, 10, snap.personal.generation);
+    }
+
+    #[tokio::test]
+    async fn candidate_edits_persist_and_forget_only_earlier_uses_of_one_word() -> Result<()> {
+        use crate::{config::Scheme, engine::learning::RankChange};
+        let tmp = tempfile::tempdir()?;
+        let paths = paths::fixture(tmp.path());
+        let (service, writer) = Service::start(paths.clone())?;
+        let generation = service.view().personal.generation;
+        let key = "你好\tni hao";
+        let other = "你\tni";
+        let pin = CandidateEdit::Rank(RankChange {
+            scheme: Scheme::Full,
+            input: "nihao".into(),
+            key: key.into(),
+            before: Preference::Normal,
+            after: Preference::Pin(0),
+        });
+        service.learn(vec![key.into(), key.into(), other.into()], 10, generation);
+        service.edit(&pin, generation)?.await??;
+        assert!(service.edit(&pin, generation)?.await?.is_err());
+        let id = preference_key("full", "nihao", key);
+        assert_eq!(service.view().personal.prefs[&id], Preference::Pin(0));
+        let forget = CandidateEdit::Forget(key.into());
+        let reply = service.edit(&forget, generation)?;
+        service.learn(vec![key.into()], 20, generation);
+        reply.await??;
+        let snap = service.view();
+        assert_eq!(snap.personal.stats[key], Stat { count: 1, last: 20 });
+        assert_eq!(snap.personal.stats[other], Stat { count: 1, last: 10 });
+        assert_eq!(snap.personal.generation, generation);
+        service.edit(&forget, generation)?.await??;
+        assert!(service.view().personal.stats.get(key).is_none());
+        service.stop(writer)?;
+        let db = Database::open(&paths)?;
+        let p = db.personal(&Config::default())?;
+        assert_eq!(p.stats.len(), 1);
+        assert_eq!(p.stats[other].count, 1);
+        assert_eq!(p.prefs[&id], Preference::Pin(0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_or_private_edits_do_not_touch_personal_data() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (service, writer) = Service::start(paths::fixture(tmp.path()))?;
+        let key = "你\tni";
+        let generation = service.view().personal.generation;
+        service.learn(vec![key.into()], 10, generation);
+        let forget = CandidateEdit::Forget(key.into());
+        assert!(service.edit(&forget, generation + 1)?.await?.is_err());
+        let mut cfg = (*service.view().config).clone();
+        cfg.privacy = true;
+        service.request(Request::Configure(Box::new(cfg))).await?;
+        assert!(service.edit(&forget, generation)?.await?.is_err());
+        assert_eq!(service.view().personal.stats[key].count, 1);
+        service.stop(writer)
     }
 
     #[tokio::test]
