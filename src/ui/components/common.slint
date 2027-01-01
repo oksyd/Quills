@@ -10,6 +10,8 @@ export struct ConflictRow { id: string, local: string, remote: string }
 export struct DomainRow { name: string, size: int, active: bool }
 
 export enum SourceIssue { none, missing, unregistered, unavailable }
+export enum StyleIssue { unavailable, none, missing, restart, blocked, locked, outdated, failed, high-contrast, rejected }
+export struct CandidateStyle { active: bool, issue: StyleIssue }
 export enum InputGroup { basics, candidates, assistance, fuzzy, shortcuts }
 
 export global State {
@@ -63,6 +65,9 @@ export global State {
     in-out property <int> count;
     in-out property <int> layout;
     out property <bool> vertical: layout != 1;
+    in-out property <CandidateStyle> candidate-style;
+    in-out property <bool> style-busy;
+    callback request-candidate-style(toggle: bool);
     in-out property <bool> annotations;
     in-out property <bool> completion;
     in-out property <bool> rerank;

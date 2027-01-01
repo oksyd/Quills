@@ -31,6 +31,7 @@ include = [
     "/packaging/linux/control",
     "/packaging/linux/preinst",
     "/packaging/linux/org.quills.Settings.desktop",
+    "/packaging/linux/package.rs",
     "/packaging/linux/quills.xml",
     "/packaging/linux/quills@oksyd.github.io/extension.js",
     "/packaging/linux/quills@oksyd.github.io/metadata.json",
@@ -46,6 +47,12 @@ include = [
 [features]
 default = []
 tools = ["dep:flate2"]
+
+# Build the packaging command without compiling the entire tools-enabled app.
+[[example]]
+name = "package"
+path = "packaging/linux/package.rs"
+required-features = ["tools"]
 
 [dependencies]
 anyhow = { version = "1.0.105", default-features = false, features = ["std"] }

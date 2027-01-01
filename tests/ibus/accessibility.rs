@@ -1,6 +1,10 @@
 //! Inspect the settings window's accessibility tree on a private AT-SPI bus.
 use super::*;
-use std::collections::VecDeque;
+use parking_lot::Mutex;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 type Node = (String, OwnedObjectPath);
@@ -127,7 +131,28 @@ async fn persisted(
     }
 }
 
-// GetState returns a pair of 32-bit words. ATSPI_STATE_FOCUSED is bit 12.
+// GetState returns a pair of 32-bit words. Both flags we use are in the first.
+async fn has_state(conn: &Connection, nodes: &Tree, label: &str, flag: u32) -> Result<bool> {
+    for (_, (owner, path)) in nodes.iter().filter(|(name, _)| name == label) {
+        let state: Vec<u32> = conn
+            .call_method(
+                Some(owner.as_str()),
+                path.as_str(),
+                Some(ACCESSIBLE),
+                "GetState",
+                &(),
+            )
+            .await
+            .with_context(|| format!("reading state on {label}"))?
+            .body()
+            .deserialize()?;
+        if state.first().is_some_and(|word| word & flag != 0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Follow real Tab focus instead of hard-coding a tab count, as the practice
 // field adds and removes controls when the composition changes.
 async fn tab_to(
@@ -139,27 +164,24 @@ async fn tab_to(
     // a new group into view instead of reusing paths from the old viewport.
     for _ in 0..32 {
         let nodes = wait_page(conn, &[]).await?;
-        for (_, (owner, path)) in nodes.iter().filter(|(name, _)| name == label) {
-            let reply = conn
-                .call_method(
-                    Some(owner.as_str()),
-                    path.as_str(),
-                    Some(ACCESSIBLE),
-                    "GetState",
-                    &(),
-                )
-                .await;
-            let state: Vec<u32> = reply
-                .with_context(|| format!("reading focus on {label}"))?
-                .body()
-                .deserialize()?;
-            if state.first().is_some_and(|word| word & (1 << 12) != 0) {
-                return Ok(());
-            }
+        if has_state(conn, &nodes, label, 1 << 12).await? {
+            // ATSPI_STATE_FOCUSED
+            return Ok(());
         }
         keys(&["key", "Tab"])?;
     }
     anyhow::bail!("cannot reach {label} using Tab")
+}
+
+// AccessKit exposes switches as AT-SPI toggle buttons with ATSPI_STATE_PRESSED.
+async fn wait_style(conn: &Connection, label: &str, on: bool) -> Result<Tree> {
+    for _ in 0..20 {
+        let nodes = wait_page(conn, &[label]).await?;
+        if has_state(conn, &nodes, label, 1 << 20).await? == on {
+            return Ok(nodes);
+        }
+    }
+    anyhow::bail!("expected {label} to be {on}")
 }
 
 async fn check_update_proxy(
@@ -229,6 +251,51 @@ impl Accessibility {
     }
 }
 
+const EXTENSION: &str = "quills@oksyd.github.io";
+
+#[derive(Clone, Default)]
+struct ShellExtensions(Arc<Mutex<Vec<bool>>>);
+
+#[zbus::interface(name = "org.gnome.Shell.Extensions")]
+impl ShellExtensions {
+    #[zbus(property)]
+    fn user_extensions_enabled(&self) -> bool {
+        true
+    }
+
+    fn get_extension_info(&self, uuid: &str) -> HashMap<&'static str, Variant<'static>> {
+        if uuid != EXTENSION {
+            return HashMap::new();
+        }
+        let state = match self.0.lock().last() {
+            None => 6.0, // Initialized, never enabled.
+            Some(true) => 1.0,
+            Some(false) => 2.0,
+        };
+        HashMap::from([
+            ("state", Variant::F64(state)),
+            ("enabled", Variant::Bool(state == 1.0)),
+            ("canChange", Variant::Bool(true)),
+        ])
+    }
+
+    fn enable_extension(&self, uuid: &str) -> bool {
+        if uuid != EXTENSION {
+            return false;
+        }
+        self.0.lock().push(true);
+        true
+    }
+
+    fn disable_extension(&self, uuid: &str) -> bool {
+        if uuid != EXTENSION {
+            return false;
+        }
+        self.0.lock().push(false);
+        true
+    }
+}
+
 async fn check_controls(check: Check) -> Result<()> {
     // Enable global learning in the practice test so an accidental learning
     // event cannot be hidden by the global switch.
@@ -272,9 +339,12 @@ async fn check_controls(check: Check) -> Result<()> {
     fs::create_dir(&spi)?;
     let _spi_bus = session_bus(&spi).await?;
     let address = format!("unix:path={}/session", spi.display());
-    let _status = Builder::address(format!("unix:path={}/session", dir.display()).as_str())
+    let shell = ShellExtensions::default();
+    let _session = Builder::address(format!("unix:path={}/session", dir.display()).as_str())
         .serve_at("/org/a11y/bus", Accessibility)
         .name("org.a11y.Bus")
+        .serve_at("/org/gnome/Shell", shell.clone())
+        .name("org.gnome.Shell")
         .build()
         .await?;
     let _registry = Process(
@@ -572,6 +642,16 @@ async fn check_controls(check: Check) -> Result<()> {
     wait_page(&bus, &input).await?;
     // The gutter stays inside the scroller and away from spin boxes.
     keys(&["mousemove", "--window", &id.to_string(), "16", "250"])?;
+    let style = label(["银翎候选样式", "Quills candidate style"]);
+    scroll_down_to(&bus, &keys, &[style]).await?;
+    current = wait_style(&bus, style, false).await?;
+    assert!(
+        shell.0.lock().is_empty(),
+        "opening Input changed the extension"
+    );
+    activate_control(&bus, &current, style).await?;
+    wait_style(&bus, style, true).await?;
+    assert_eq!(*shell.0.lock(), [true]);
     current = scroll_down_to(&bus, &keys, &[apps]).await?;
     activate_control(&bus, &current, apps).await?;
     current = wait_page(&bus, &[add_app, back_input, about_tab]).await?;
@@ -697,6 +777,13 @@ async fn check_controls(check: Check) -> Result<()> {
     let after_reset = persisted(&config, "vertical", false).await?;
     assert_eq!(after_reset["full_width"].as_bool(), Some(true));
     assert_eq!(after_reset["follow_panel"].as_bool(), Some(false));
+    // A candidate layout reset must leave the desktop extension untouched.
+    scroll_down_to(&bus, &keys, &[style]).await?;
+    current = wait_style(&bus, style, true).await?;
+    assert_eq!(*shell.0.lock(), [true]);
+    activate_control(&bus, &current, style).await?;
+    wait_style(&bus, style, false).await?;
+    assert_eq!(*shell.0.lock(), [true, false]);
 
     // These switches are directly accessible without opening a disclosure.
     let correction = label(["拼音纠错", "Correct typing mistakes"]);

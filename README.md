@@ -51,7 +51,7 @@ Tap **Shift** with no pending input to switch between Chinese (**翎**) and Engl
 
 ## GNOME Shell
 
-The DEB includes an optional GNOME Shell 50 extension for a silver highlight and compact candidate spacing. Sign out and back in, then run `gnome-extensions enable quills@oksyd.github.io`. Replace `enable` with `disable` to restore the default style.
+On GNOME Shell 50, turn on **Input → Candidates → Quills candidate style** for a silver highlight and compact spacing. If GNOME hasn't detected the extension bundled with the DEB, sign out and back in. High contrast keeps the system style.
 
 ## Updates
 

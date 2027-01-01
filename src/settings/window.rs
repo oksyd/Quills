@@ -113,7 +113,11 @@ pub(super) fn install(window: &SettingsWindow) {
             let theme = match event {
                 WindowEvent::ThemeChanged(theme) => Some(*theme),
                 WindowEvent::Focused(true) => {
-                    w.global::<State>().invoke_action("check-source".into());
+                    let state = w.global::<State>();
+                    state.invoke_action("check-source".into());
+                    if Page::from(state.get_page()) == Page::Input {
+                        state.invoke_request_candidate_style(false);
+                    }
                     w.window().with_winit_window(|win| win.theme()).flatten()
                 }
                 _ => None,

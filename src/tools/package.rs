@@ -1,13 +1,31 @@
 //! Assemble a native package in a disposable root. Never install files or
 //! change the caller's input sources. Only dpkg-deb writes the DEB container.
-use super::{BTreeMap, Context, Digest, Path, PathBuf, Result, Sha256, ensure, fs, paths};
+use anyhow::{Context, Result, ensure};
 use flate2::{Compression, write::GzEncoder};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
+    fs,
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     process::Command,
 };
+
+#[derive(clap::Parser)]
+pub struct Options {
+    #[arg(long, default_value = "target/release/quills")]
+    binary: PathBuf,
+    #[arg(long, default_value = "packaging/dist")]
+    output: PathBuf,
+}
+
+impl Options {
+    pub fn build(self) -> Result<()> {
+        build(&self.binary, &self.output)
+    }
+}
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -63,7 +81,10 @@ fn notices(project: &Path) -> Result<Vec<u8>> {
         if pkg.name == "quills" {
             continue;
         }
-        let root = paths::parent(&pkg.manifest_path);
+        let root = pkg
+            .manifest_path
+            .parent()
+            .context("Invalid manifest path")?;
         let mut files = Vec::new();
         for dir in [root.to_owned(), root.join("LICENSES")] {
             if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -113,7 +134,7 @@ fn notices(project: &Path) -> Result<Vec<u8>> {
 
 fn install(root: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<()> {
     let destination = root.join(name);
-    fs::create_dir_all(paths::parent(&destination))?;
+    fs::create_dir_all(destination.parent().context("Invalid package path")?)?;
     fs::write(&destination, bytes)?;
     fs::set_permissions(&destination, fs::Permissions::from_mode(mode))?;
     Ok(())
@@ -130,7 +151,7 @@ fn public_dirs(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn build(binary: &Path, output: &Path) -> Result<()> {
+fn build(binary: &Path, output: &Path) -> Result<()> {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut elf = [0u8; 20];
     fs::File::open(binary)
@@ -251,8 +272,8 @@ pub fn build(binary: &Path, output: &Path) -> Result<()> {
     let status = Command::new("dpkg-deb")
         .args([
             "--root-owner-group",
-            "--threads-max=1",
-            "-Zxz",
+            "--threads-max=4",
+            "-Zzstd",
             "-z6",
             "--build",
         ])
@@ -265,9 +286,9 @@ pub fn build(binary: &Path, output: &Path) -> Result<()> {
         .status()?;
     ensure!(status.success(), "dpkg-deb failed");
     let sum = format!("{:x}  {name}\n", Sha256::digest(fs::read(&deb)?));
+    install(temp.path(), "SHA256SUMS", sum.as_bytes(), 0o644)?;
     fs::rename(deb, output.join(&name))?;
-    paths::atomic_write(&output.join("SHA256SUMS"), sum.as_bytes(), true)?;
-    fs::set_permissions(output.join("SHA256SUMS"), fs::Permissions::from_mode(0o644))?;
+    fs::rename(temp.path().join("SHA256SUMS"), output.join("SHA256SUMS"))?;
     print!("{sum}");
     Ok(())
 }

@@ -6,6 +6,7 @@ on:
       - '[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -32,13 +33,15 @@ jobs:
             echo "::notice::$GITHUB_REF_NAME already has a draft or published release. Skipping."
             exit 0
           fi
-          version=$(gh api "$repo/contents/Cargo.toml?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' |
-            python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])')
+          manifest=$(gh api "$repo/contents/Cargo.toml?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' |
+            python3 -c 'import sys, tomllib; pkg = tomllib.load(sys.stdin.buffer)["package"]; print(pkg["version"], pkg["rust-version"])')
+          read -r version rust <<< "$manifest"
           if [[ "$GITHUB_REF_NAME" != "$version" ]]; then
             echo "::error::Tag $GITHUB_REF_NAME must match Cargo.toml version $version."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
       - name: Embed the release verification key when signing is configured
         if: steps.release.outputs.version
@@ -61,37 +64,96 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Check package metadata and prepare build dependencies
+      - name: Prepare Rust and system dependencies in parallel
         if: steps.release.outputs.version
         env:
           VERSION: ${{ steps.release.outputs.version }}
+          RUST_VERSION: ${{ steps.release.outputs.rust }}
         run: |
-          python3 .github/scripts/privacy.py
           grep -Fx "Version: $VERSION" packaging/linux/control
           grep -F "<version>$VERSION</version>" packaging/linux/quills.xml
           [[ "$(head -n 1 resources/manifest.txt)" == "quills $VERSION" ]]
+
+          (
+            # Ignore the developer toolchain file, including for cargo metadata.
+            if [[ "$(rustup run stable rustc --version)" == "rustc $RUST_VERSION "* ]]; then
+              export RUSTUP_TOOLCHAIN=stable
+            else
+              rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+              export RUSTUP_TOOLCHAIN="$RUST_VERSION"
+            fi
+            echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
+            cargo --version
+            # Offline license collection also needs the dev dependencies.
+            cargo fetch --locked --target x86_64-unknown-linux-gnu
+          ) &
+          rust=$!
           if ! pkg-config --exists fontconfig; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config
           fi
+          python3 .github/scripts/privacy.py
+          wait "$rust"
 
-      - name: Build and verify amd64 DEB
+      # Actions caches are scoped to individual tags. Reuse only third-party
+      # build outputs from a successful run on a verified tag in this repo.
+      - name: Find matching release dependencies
+        id: deps
+        if: steps.release.outputs.version
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUST_VERSION: ${{ steps.release.outputs.rust }}
+        run: |
+          # Cargo updates the root package version on every release.
+          lock=$(sed '/^name = "quills"$/ {n;d;}' Cargo.lock | sha256sum | cut -d' ' -f1)
+          name="cargo-ubuntu26-amd64-$RUST_VERSION-$lock.tar.zst"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          repo="repos/$GITHUB_REPOSITORY"
+          run=$(gh api "$repo/actions/artifacts?name=$name" --jq \
+            'first(.artifacts[] | select(.expired == false) | .workflow_run.id) // empty')
+          [[ -n "$run" ]] || exit 0
+          source=$(gh api "$repo/actions/runs/$run" --jq '
+            select(.event == "push" and .conclusion == "success" and
+                   .path == ".github/workflows/release.yml" and
+                   .head_repository.id == .repository.id) | [.head_branch, .head_sha] | @tsv')
+          read -r tag sha <<< "$source"
+          [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          [[ "$(gh api "$repo/commits/refs/tags/$tag" --jq .sha)" == "$sha" ]] || exit 0
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8.0.2
+        id: download
+        if: steps.deps.outputs.run
+        continue-on-error: true
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.deps.outputs.run }}
+          name: ${{ steps.deps.outputs.name }}
+          path: ${{ runner.temp }}
+          digest-mismatch: error
+
+      - name: Build the release binary
+        if: steps.release.outputs.version
+        env:
+          ARCHIVE: ${{ steps.deps.outputs.name }}
+          RESTORE: ${{ steps.download.outcome == 'success' }}
+        run: |
+          if [[ "$RESTORE" == true ]]; then
+            mkdir -p "$RUNNER_TEMP/build" target/release
+            if tar --zstd -xf "$RUNNER_TEMP/$ARCHIVE" -C "$RUNNER_TEMP/build"; then
+              mv "$RUNNER_TEMP/build" target/release/build
+              echo "DEPS_RESTORED=true" >> "$GITHUB_ENV"
+            fi
+          fi
+          cargo build --release --frozen
+
+      - name: Package and verify amd64 DEB
         if: steps.release.outputs.version
         env:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
-          # Select the same Cargo for the build and the packager's subprocesses.
-          RUSTUP_TOOLCHAIN=$(python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["rust-version"])' < Cargo.toml)
-          export RUSTUP_TOOLCHAIN
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          cargo --version
-
-          # The packager reads cargo metadata offline, including dev dependencies.
-          cargo fetch --locked --target x86_64-unknown-linux-gnu
-          cargo build --release --frozen
-          cp target/release/quills "$RUNNER_TEMP/quills"
-          cargo run --release --frozen --features tools -- tools package \
-            --binary "$RUNNER_TEMP/quills" --output "$RUNNER_TEMP/dist"
+          cargo run --release --frozen --features tools --example package -- --output "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP/dist" || exit 1
           deb="quills_${VERSION}_amd64.deb"
           sha256sum --check SHA256SUMS
@@ -136,3 +198,22 @@ jobs:
 
           [Installation and usage]($docs/README.md#quick-start) · [Changelog]($docs/CHANGELOG.md)" \
             "${assets[@]}"
+
+      - name: Save third-party build outputs for the next tag
+        id: archive
+        if: steps.deps.outputs.name && !env.DEPS_RESTORED
+        continue-on-error: true
+        env:
+          ARCHIVE: ${{ steps.deps.outputs.name }}
+        run: |
+          # A larger window deduplicates metadata shared by .rmeta and .rlib files.
+          tar -I 'zstd -T2 -3 --long=27' -cf "$RUNNER_TEMP/$ARCHIVE" \
+            -C target/release/build --exclude='./quills' .
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.archive.outcome == 'success'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/${{ steps.deps.outputs.name }}
+          archive: false
+          retention-days: 14

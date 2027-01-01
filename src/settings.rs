@@ -1,5 +1,6 @@
 //! The UI runs on the main thread. All management calls return through the
 //! event loop, and the practice session has no connection to the writer.
+mod candidates;
 mod dictionary;
 mod editing;
 mod keys;
@@ -66,6 +67,7 @@ pub fn run(paths: AppPaths, rt: &Runtime) -> Result<()> {
     preferences::install(&window, rt.handle().clone());
     window::install(&window);
     if let Some(bus) = &bus {
+        candidates::install(&window, bus.clone(), rt.handle().clone());
         rt.block_on(
             bus.object_server()
                 .at(PATH, Activation(parking_lot::Mutex::new(window.as_weak()))),

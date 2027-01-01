@@ -188,20 +188,64 @@ msgid "Candidates per page"
 msgstr "每页候选数"
 
 msgctxt "CandidateSettings"
+msgid "Check the Quills error in the GNOME Extensions app."
+msgstr "请在 GNOME「扩展」中查看银翎的错误信息。"
+
+msgctxt "CandidateSettings"
+msgid "GNOME could not change the style. Try again."
+msgstr "GNOME 未能切换样式，请重试。"
+
+msgctxt "CandidateSettings"
+msgid "GNOME has locked this extension."
+msgstr "GNOME 已锁定此扩展。"
+
+msgctxt "CandidateSettings"
+msgid "High contrast is on. Candidates use the system style."
+msgstr "高对比度已开启，候选框沿用系统样式。"
+
+msgctxt "CandidateSettings"
 msgid "Horizontal"
 msgstr "横排"
+
+msgctxt "CandidateSettings"
+msgid "Install the Quills DEB to add the GNOME extension."
+msgstr "请安装银翎 DEB 软件包以添加 GNOME 扩展。"
 
 msgctxt "CandidateSettings"
 msgid "Layout"
 msgstr "候选排列"
 
 msgctxt "CandidateSettings"
+msgid "Quills candidate style"
+msgstr "银翎候选样式"
+
+msgctxt "CandidateSettings"
+msgid "Requires GNOME Shell 50."
+msgstr "需要 GNOME Shell 50。"
+
+msgctxt "CandidateSettings"
+msgid "Sign out and back in so GNOME can detect the extension."
+msgstr "请注销后重新登录，让 GNOME 识别扩展。"
+
+msgctxt "CandidateSettings"
+msgid "This extension is incompatible with your GNOME version."
+msgstr "扩展与当前 GNOME 版本不兼容。"
+
+msgctxt "CandidateSettings"
+msgid "Turn on extensions in the GNOME Extensions app first."
+msgstr "请先在 GNOME「扩展」中打开总开关。"
+
+msgctxt "CandidateSettings"
+msgid "Use a silver highlight and compact spacing in GNOME."
+msgstr "在 GNOME 中使用银色高亮和紧凑间距。"
+
+msgctxt "CandidateSettings"
 msgid "Vertical"
 msgstr "竖排"
 
 msgctxt "CandidateSettings"
-msgid "Your desktop controls the appearance and may override this layout."
-msgstr "实际外观和排列方式取决于桌面环境。"
+msgid "Your desktop may override this layout."
+msgstr "实际排列方式取决于桌面环境。"
 
 msgctxt "Choices"
 msgid "Select"

@@ -32,15 +32,23 @@ async fn check() -> SourceIssue {
     }
     // Registration with IBus and addition to GNOME are separate steps.
     // Neither implies that Quills is the currently selected input source.
+    read_setting("org.gnome.desktop.input-sources", "sources")
+        .await
+        .as_deref()
+        .map_or(SourceIssue::None, source_issue)
+}
+
+pub(super) async fn read_setting(schema: &str, key: &str) -> Option<String> {
     let mut cmd = Command::new("/usr/bin/gsettings");
-    cmd.args(["get", "org.gnome.desktop.input-sources", "sources"])
-        .kill_on_drop(true);
-    match timeout(Duration::from_secs(2), cmd.output()).await {
-        Ok(Ok(result)) if result.status.success() => {
-            source_issue(&String::from_utf8_lossy(&result.stdout))
-        }
-        _ => SourceIssue::None,
-    }
+    cmd.args(["get", schema, key]).kill_on_drop(true);
+    let result = timeout(Duration::from_secs(2), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    result
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&result.stdout).trim().to_owned())
 }
 
 impl Ui {

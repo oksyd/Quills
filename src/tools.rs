@@ -128,12 +128,7 @@ pub enum Tools {
     },
     /// Stage a native DEB from the default release binary and verified resources.
     #[cfg(target_os = "linux")]
-    Package {
-        #[arg(long, default_value = "target/release/quills")]
-        binary: PathBuf,
-        #[arg(long, default_value = "packaging/dist")]
-        output: PathBuf,
-    },
+    Package(package::Options),
     /// Extract aggregate counts (no article text) from a Chinese Wikimedia XML dump.
     News {
         xml: PathBuf,
@@ -264,7 +259,7 @@ pub fn run(command: Tools, paths: &paths::AppPaths) -> Result<()> {
         Tools::WebCounts { input, output } => web_counts::convert(&input, &output),
         Tools::Fit { source } => fit::run(&source),
         #[cfg(target_os = "linux")]
-        Tools::Package { binary, output } => package::build(&binary, &output),
+        Tools::Package(options) => options.build(),
         Tools::News {
             xml,
             output,
