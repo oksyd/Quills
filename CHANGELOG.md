@@ -1,8 +1,18 @@
+## [0.1.15] - 2027-01-01
+
+### 🚀 Features
+
+- Manage GNOME candidate styling in settings
+- Add candidate paging key presets and practice hints
 ## [0.1.14] - 2027-01-01
 
 ### 🚀 Features
 
 - Redesign settings and improve GNOME integration and app updates
+
+### ⚙️ Miscellaneous Tasks
+
+- Release quills version 0.1.14
 ## [0.1.13] - 2026-12-31
 
 ### 🐛 Bug Fixes
