@@ -1,93 +1,46 @@
-import { Action, State, PowerSwitch } from "../components/common.slint";
+import { Action, Card, Segments, Line, Setting, SourceIssue, State, Toggle } from "../components/common.slint";
 import { Practice } from "../components/practice.slint";
 
-component Preference inherits Rectangle {
-    in property <string> label;
-    in property <image> icon;
-    in property <bool> divider: true;
-    in property <bool> status: false;
-    private property <string> connection-help: @tr("This switch only controls conversion. Add Quills in System Settings → Keyboard → Input Sources.");
-
-    HorizontalLayout {
-        cross-axis-alignment: center;
-        spacing: 17px;
-        Image {
-            width: 24px; height: 24px;
-            colorize: State.icon; source: root.icon;
-            accessible-role: none;
+component SetupGuide inherits Rectangle {
+    private property <bool> add: State.source-issue == SourceIssue.missing;
+    in-out property <bool> practice;
+    vertical-stretch: 0;
+    border-radius: 15px;
+    background: State.dark ? #222e3d : #f3f6fa;
+    VerticalLayout {
+        padding: 18px; alignment: center; spacing: 6px;
+        if !root.practice: Text {
+            text: root.add ? @tr("Start typing with Quills")
+                : State.source-issue == SourceIssue.unregistered ? @tr("Quills is missing from the input source list")
+                : @tr("The desktop input service is unavailable");
+            color: State.ink; font-size: 20px; font-weight: 600;
         }
         Text {
-            text: root.label; font-size: 17px; font-weight: 500;
-            color: State.ink; vertical-alignment: center;
+            text: root.add ? @tr("In Add Input Source, type Quills. Open the result, add Chinese (Quills), then select it in the top bar.")
+                : State.source-issue == SourceIssue.unregistered ? @tr("Sign out and back in so your desktop can find the new input method.")
+                : @tr("Check that IBus is running, then try again. You can still practice here.");
+            color: State.muted; wrap: word-wrap; font-size: 14px;
         }
-        if root.status: HorizontalLayout {
-            width: self.preferred-width;
-            cross-axis-alignment: center;
-            padding-left: 8px; spacing: 9px;
-            Rectangle {
-                width: 7px; height: 7px; border-radius: 4px;
-                background: State.connected ? (State.dark ? #82c5ab : #538878)
-                    : (State.dark ? #efbf73 : #ad7128);
-            }
-            Text {
-                text: State.connected ? @tr("IBus connected")
-                    : @tr("IBus offline");
-                color: State.muted; vertical-alignment: center;
-                Tooltip {
-                    text: @markdown("\{root.connection-help}");
+        HorizontalLayout {
+            alignment: start; padding-top: 7px; spacing: 10px;
+            Action {
+                label: root.add ? @tr("Open Keyboard Settings") : @tr("Check again");
+                width: title.preferred-width + 32px; height: 36px;
+                background: self.hovered ? State.primary.darker(10%) : State.primary;
+                activate => { State.action(root.add ? "open-keyboard" : "check-source"); }
+                title := Text {
+                    text: parent.label; color: State.on-primary; font-size: 14px; font-weight: 550;
+                    horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
                 }
             }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        @children
-    }
-    if divider: Rectangle {
-        x: 41px; width: parent.width - self.x;
-        height: 1px; y: parent.height - self.height;
-        background: State.dark ? State.line : #eef1f5;
-    }
-}
-
-export component Segments inherits Rectangle {
-    in property <string> first;
-    in property <string> second;
-    in property <bool> appearance;
-    in property <bool> allow-system: appearance;
-    in-out property <int> choice;
-    in-out property <bool> right;
-    width: root.allow-system ? (State.en ? 294px : 266px) : (State.en ? 246px : 218px); height: 38px;
-    background: State.soft; border-radius: 10px;
-    HorizontalLayout {
-        cross-axis-alignment: center;
-        padding: 2.5px;
-        for name[i] in (root.allow-system ? [@tr("System"), root.first, root.second] : [root.first, root.second]): Action {
-            private property <bool> current: root.allow-system ? root.choice == i : (i == 1) == root.right;
-            label: name;
-            width: (root.width - 5px) / (root.allow-system ? 3 : 2); height: 33px;
-            border-radius: 8px;
-            accessible-role: radio-button;
-            accessible-checkable: true;
-            accessible-checked: current;
-            background: current ? (State.dark ? #445167 : #fff) :
-                self.hovered ? State.line : transparent;
-            drop-shadow-blur: current ? 3px : 0px;
-            drop-shadow-offset-y: 1px;
-            drop-shadow-color: current ? #273a5326 : transparent;
-            activate => { if root.allow-system { root.choice = i; } else { root.right = i == 1; } }
-            HorizontalLayout {
-                cross-axis-alignment: center;
-                alignment: center; spacing: 6px;
-                if root.appearance && i > 0: Image {
-                    width: 22px; height: 22px;
-                    source: i == 1 ? @image-url("../icons/sun.svg") : @image-url("../icons/moon.svg");
-                    colorize: (root.allow-system ? root.choice == i : (i == 1) == root.right) ? State.ink : State.muted;
-                    accessible-role: none;
-                }
-                Text {
-                    text: name; font-size: 15.5px;
-                    font-weight: (root.allow-system ? root.choice == i : (i == 1) == root.right) ? 600 : 400;
-                    color: (root.allow-system ? root.choice == i : (i == 1) == root.right) ? State.ink : State.muted;
-                    vertical-alignment: center; accessible-role: none;
+            if State.active: Action {
+                label: root.practice ? @tr("Hide practice") : @tr("Try here");
+                width: try-title.preferred-width + 28px; height: 36px;
+                accessible-expanded: root.practice;
+                activate => { root.practice = !root.practice; }
+                try-title := Text {
+                    text: parent.label; color: State.ink; font-size: 14px; font-weight: 550;
+                    horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
                 }
             }
         }
@@ -95,83 +48,51 @@ export component Segments inherits Rectangle {
 }
 
 export component GeneralPage inherits VerticalLayout {
-    callback navigate(int);
-    in property <[string]> labels;
-    in property <length> row-height: 70px;
-    alignment: start;
-    Practice {}
-    VerticalLayout {
-        padding-left: 25px; padding-right: 25px; padding-top: 12px;
-        Preference {
-            height: root.row-height;
-            label: @tr("Pinyin conversion");
-            icon: @image-url("../icons/power.svg");
-            status: true;
-            PowerSwitch {
-                label: @tr("Pinyin conversion");
-                checked <=> State.active;
-            }
-        }
-        Preference {
-            height: root.row-height;
+    in property <bool> compact;
+    private property <bool> practice;
+    spacing: root.compact ? 8px : 12px;
+    if State.source-issue != SourceIssue.none: SetupGuide { practice <=> root.practice; }
+    if State.active && (State.source-issue == SourceIssue.none || root.practice): Practice {
+        focus-on-open: root.practice;
+        compact: root.compact;
+    }
+    Card {
+        compact: root.compact;
+        Setting {
             label: @tr("Initial mode");
-            icon: @image-url("../icons/input.svg");
             Segments {
-                first: @tr("Chinese");
-                second: @tr("English");
+                first: @tr("Chinese"); second: @tr("English");
                 right <=> State.english;
             }
         }
-        Preference {
-            height: root.row-height;
+        Line {}
+        Setting {
             label: @tr("Output script");
-            icon: @image-url("../icons/script.svg"); divider: false;
             Segments {
-                first: @tr("Simplified");
-                second: @tr("Traditional");
+                first: @tr("Simplified"); second: @tr("Traditional");
                 right <=> State.traditional;
             }
         }
-        Rectangle {
-            height: 8px;
-            Rectangle { height: 1px; background: State.line; }
-        }
-        Preference {
-            height: root.row-height;
-            label: @tr("Display language");
-            icon: @image-url("../icons/language.svg");
-            Segments { first: "简体中文"; second: "English"; right <=> State.en; }
-        }
-        Preference {
-            height: root.row-height;
-            label: @tr("Appearance");
-            icon: @image-url("../icons/appearance.svg"); divider: false;
-            Segments {
-                appearance: true; choice <=> State.appearance;
-                first: @tr("Light");
-                second: @tr("Dark");
-            }
+        Line {}
+        Toggle {
+            label: @tr("Pinyin conversion");
+            caption: State.active ? "" : @tr("Turn on Pinyin to type Chinese and practice here.");
+            checked <=> State.active;
         }
     }
-
-    Rectangle { height: 9px; }
-    HorizontalLayout {
-        padding-left: 13px; padding-right: 13px; spacing: 18px;
-        for icon[i] in [@image-url("../icons/apps.svg"), @image-url("../icons/privacy.svg"), @image-url("../icons/about.svg")]: Action {
-            height: 45px; horizontal-stretch: 1;
-            label: root.labels[i+4]; activate => { root.navigate(i+4); }
-            HorizontalLayout {
-                padding: 12px; cross-axis-alignment: center; spacing: 12px;
-                Image { width: 20px; height: 20px; source: icon; colorize: State.icon; accessible-role: none; }
-                Text {
-                    text: root.labels[i+4]; font-size: 15px; color: State.ink;
-                    vertical-alignment: center; horizontal-stretch: 1; accessible-role: none;
-                }
-                Image {
-                    width: 21px; height: 21px; source: @image-url("../icons/down.svg");
-                    transform-rotation: -90deg; colorize: State.muted; accessible-role: none;
-                }
+    Card {
+        compact: root.compact;
+        Setting {
+            label: @tr("Appearance");
+            Segments {
+                appearance: true; choice <=> State.appearance;
+                first: @tr("Light"); second: @tr("Dark");
             }
+        }
+        Line {}
+        Setting {
+            label: @tr("Display language");
+            Segments { first: "简体中文"; second: "English"; right <=> State.en; }
         }
     }
 }

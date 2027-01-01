@@ -1,76 +1,272 @@
-import { Button, TextEdit, LineEdit } from "std-widgets.slint";
-import { Card, PowerSwitch, Setting, Help, Section, Line, State } from "../components/common.slint";
+import { Button, CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
+import { Action, Card, Help, Line, PowerSwitch, Setting, State, Toggle } from "../components/common.slint";
+import { Preferences } from "preferences.slint";
 
-export component AboutPage inherits VerticalLayout {
-    spacing: 16px;
-    private property <bool> report;
-    private property <bool> licenses;
-    Card {
+component DataTools inherits Card {
+    private property <int> task;
+    function select(index: int) {
+        root.task = index;
+        State.file = "";
+        State.file-preview = "";
+        State.confirm = "";
+        State.scope = index == 3 ? 3 : 0;
+    }
+    Setting {
+        label: @tr("Local data");
+        caption: @tr("Back up, restore or clear selected data.");
+        Button {
+            text: root.task == 0 ? @tr("Manage") : @tr("Close");
+            enabled: !State.browsing;
+            clicked => { root.select(root.task == 0 ? 1 : 0); }
+        }
+    }
+    if root.task != 0: VerticalLayout {
+        spacing: 12px;
+        Line {}
         HorizontalLayout {
-            cross-axis-alignment: center; spacing: 16px;
-            Image { source: @image-url("../../../resources/icons/quills.svg"); width: 48px; height: 48px; }
-            VerticalLayout {
-                Section { text: "Quills   " + State.version; }
-                Help { text: @tr("Offline Chinese input for GNOME and IBus."); }
+            alignment: start; spacing: 10px;
+            for operation[i] in [@tr("Back up"), @tr("Restore"), @tr("Clear data")]: Action {
+                label: operation;
+                enabled: !State.browsing;
+                width: State.en ? 108px : 96px; height: 34px;
+                accessible-role: radio-button;
+                accessible-checkable: true;
+                accessible-checked: root.task == i + 1;
+                background: root.task == i + 1 || self.hovered ? State.soft : transparent;
+                activate => { if root.task != i + 1 { root.select(i + 1); } }
+                Text {
+                    text: operation; vertical-alignment: center; horizontal-alignment: center;
+                    color: root.task == i + 1 ? State.ink : State.muted;
+                    font-weight: root.task == i + 1 ? 600 : 400; accessible-role: none;
+                }
+            }
+        }
+        if root.task != 2: Setting {
+            label: root.task == 1 ? @tr("Backup scope") : @tr("Deletion scope");
+            ComboBox {
+                width: 240px;
+                model: root.task == 1
+                    ? [@tr("Full database"), @tr("Words & phrases"), @tr("Preferences"), @tr("Learning history"), @tr("Settings")]
+                    : [@tr("All personal data"), @tr("Words & phrases"), @tr("Preferences"), @tr("Learning history")];
+                current-index <=> State.scope;
+                accessible-label: parent.label;
+            }
+        }
+        if root.task == 1: Help {
+            text: @tr("Choose a new file. Backups are unencrypted. A full database backup excludes settings and credentials.");
+        }
+        if root.task == 2: Help {
+            text: @tr("Preview the scope saved in the backup. Restoring replaces that part of the local data.");
+        }
+        if root.task != 3: HorizontalLayout {
+            spacing: 10px;
+            LineEdit {
+                text <=> State.file;
+                placeholder-text: @tr("Backup file");
+                accessible-label: self.placeholder-text;
+            }
+            Button {
+                text: @tr("Choose file…");
+                enabled: !State.browsing;
+                clicked => { State.action(root.task == 1 ? "browse-backup" : "browse-restore"); }
+            }
+        }
+        if State.file-preview != "": Help { text: State.file-preview; }
+        HorizontalLayout {
+            alignment: start; spacing: 10px;
+            if root.task == 1: Button {
+                text: @tr("Create backup");
+                enabled: State.file != "" && !State.browsing && !State.saving && !State.save-failed;
+                clicked => { State.action("backup"); }
+            }
+            if root.task == 2: Button {
+                text: @tr("Preview backup");
+                enabled: State.file != "" && !State.browsing && !State.confirm.starts-with("pending|");
+                clicked => { State.action("preview-restore"); }
+            }
+            if root.task == 2 && State.confirm.starts-with("false|"): Button {
+                text: @tr("Confirm restore");
+                enabled: !State.browsing && !State.saving && !State.save-failed;
+                clicked => { State.action("restore"); }
+            }
+            if root.task == 3: Button {
+                text: State.confirm.starts-with("clear|") ? @tr("Confirm deletion")
+                    : @tr("Review deletion");
+                clicked => { State.action("clear"); }
+            }
+            if State.confirm.starts-with("clear|") || State.confirm.starts-with("false|") ||
+                State.confirm.starts-with("pending|false|"): Button {
+                text: @tr("Cancel");
+                clicked => { State.confirm = ""; State.file-preview = ""; }
             }
         }
         Line {}
-        Setting {
-            label: @tr("Automatic updates");
-            caption: !State.update-supported ? @tr("Install the Quills DEB to use updates. Previews stay offline.") :
-                @tr("Check GitHub Releases daily and download stable updates. You confirm installation.");
-            PowerSwitch {
-                label: parent.label; enabled: State.update-supported && !State.update-busy;
-                checked: State.update-enabled;
-                activate => { State.action(State.update-enabled ? "update-off" : "update-on"); }
-            }
-        }
-        if State.update-supported: HorizontalLayout {
-            spacing: 10px;
-            Help { text: State.update-status; horizontal-stretch: 1; }
-            Button {
-                text: @tr("Check for updates");
-                enabled: !State.update-busy; clicked => { State.action("update-check"); }
-            }
-            if State.update-available: Button {
-                text: @tr("Install {}", State.update-version);
-                enabled: !State.update-busy; clicked => { State.action("update-install"); }
-            }
+        Toggle {
+            label: @tr("Local diagnostic log");
+            caption: @tr("Service events only. No input content. Two files of up to 64 KiB each.");
+            checked <=> State.diagnostic-log;
         }
     }
-    Card {
-        Section { text: @tr("Input source"); }
-        Help {
-            text: State.status;
-        }
-        Help { text: @tr("Add and select Quills in Settings → Keyboard → Input Sources. Sign in again if it is missing."); }
-        HorizontalLayout {
-            alignment: start; spacing: 12px;
-            Button {
-                text: root.report ? @tr("Hide diagnostics") : @tr("Diagnostics");
-                clicked => { root.report = !root.report; if root.report { State.action("doctor"); } }
-            }
-            if root.report: Button { text: @tr("Refresh"); clicked => {State.action("doctor");} }
-        }
-        if root.report: VerticalLayout {
-            spacing: 10px;
-            TextEdit {text: State.diagnostic; read-only: true; height: 190px; accessible-label: @tr("Diagnostic report");}
-            HorizontalLayout {
-                spacing: 8px;
-                LineEdit { text <=> State.file; placeholder-text: @tr("Report destination"); accessible-label: self.placeholder-text; }
-                Button { text: @tr("Choose file"); clicked => { State.action("browse-diagnostic"); } }
-                Button { text: @tr("Export"); clicked => {State.action("diagnostic");} }
-            }
-        }
+}
+
+component CredentialsForm inherits VerticalLayout {
+    spacing: 10px;
+    address := LineEdit {
+        text: State.url;
+        placeholder-text: "https://example.org/dav/quills.bin";
+        accessible-label: @tr("WebDAV file URL");
+        enabled: !Preferences.authorizing;
     }
     HorizontalLayout {
-        alignment: start;
-        Button {
-            text: root.licenses ? @tr("Hide credits") : @tr("Data sources and licenses");
-            clicked => { root.licenses = !root.licenses; }
+        spacing: 10px;
+        username := LineEdit {
+            placeholder-text: @tr("Username");
+            accessible-label: self.placeholder-text;
+            enabled: !Preferences.authorizing;
+        }
+        password := LineEdit {
+            placeholder-text: @tr("WebDAV password");
+            accessible-label: self.placeholder-text;
+            enabled: !Preferences.authorizing;
+            input-type: InputType.password;
         }
     }
-    if root.licenses: Help {
-        text: "CC-CEDICT · CC BY-SA 4.0    /    Tatoeba · CC BY 2.0 FR    /    Wikimedia · CC BY 4.0, CC BY-SA 4.0";
+    secret := LineEdit {
+        placeholder-text: @tr("Separate passphrase, at least 12 characters");
+        accessible-label: self.placeholder-text;
+        enabled: !Preferences.authorizing;
+        input-type: InputType.password;
     }
+    Help {
+        text: @tr("Use the same passphrase on every device. Saving stores the credentials in your keyring. Enable sync and select Sync now to test the connection.");
+    }
+    if Preferences.auth-message != "": Help { text: Preferences.auth-message; }
+    HorizontalLayout {
+        alignment: start; spacing: 10px;
+        Button {
+            text: Preferences.authorizing ? @tr("Saving…")
+                : @tr("Save to keyring");
+            enabled: !Preferences.authorizing;
+            clicked => {
+                Preferences.authorize(address.text, username.text, password.text, secret.text);
+                if Preferences.authorizing { password.text = ""; secret.text = ""; }
+            }
+        }
+        Button {
+            text: @tr("Cancel");
+            enabled: !Preferences.authorizing;
+            clicked => { Preferences.editing = false; }
+        }
+    }
+}
+
+component SyncTools inherits Card {
+    private property <bool> expanded;
+    function configure() {
+        Preferences.auth-message = "";
+        Preferences.editing = true;
+    }
+    function choose(id: string, side: string) {
+        if State.conflict-id != id { State.confirm = ""; }
+        State.conflict-id = id;
+        State.action(side);
+    }
+    Setting {
+        label: @tr("Sync across devices");
+        caption: @tr("Encrypted WebDAV sync for words and phrases. Learning history and app rules stay on this device.");
+        Button {
+            text: root.expanded ? @tr("Close")
+                : State.url == "" ? @tr("Set up") : @tr("Manage");
+            enabled: !Preferences.authorizing;
+            clicked => {
+                root.expanded = !root.expanded;
+                if root.expanded && State.url == "" { root.configure(); }
+                else { Preferences.editing = false; }
+            }
+        }
+        if State.url != "": PowerSwitch {
+            checked <=> State.sync;
+            label: @tr("Enable sync");
+            enabled: !Preferences.editing;
+        }
+    }
+    if root.expanded: VerticalLayout {
+        spacing: 12px;
+        Line {}
+        if !Preferences.editing && State.url != "": Text {
+            text: State.url; color: State.muted; wrap: char-wrap; font-size: 13px;
+        }
+        if Preferences.editing: CredentialsForm {}
+        if !Preferences.editing && State.url != "": VerticalLayout {
+            spacing: 10px;
+            CheckBox { text: @tr("Include candidate preferences"); checked <=> State.prefs; }
+            Help {
+                text: State.sync ? @tr("Sync runs every 15 minutes. Disable sync before changing the connection.")
+                    : @tr("Saved locally. Turn on sync to connect.");
+            }
+        }
+        HorizontalLayout {
+            alignment: start; spacing: 10px;
+            if !Preferences.editing && !State.sync: Button {
+                text: @tr("Configure WebDAV");
+                clicked => { root.configure(); }
+            }
+            if State.sync: Button {
+                text: @tr("Sync now");
+                enabled: !State.saving && !State.save-failed;
+                clicked => { State.action("sync"); }
+            }
+            Button {
+                text: @tr("Check conflicts");
+                clicked => { State.action("conflicts"); }
+            }
+        }
+        for item in State.conflicts: VerticalLayout {
+            spacing: 9px;
+            Line {}
+            Help { text: @tr("Local · {}", item.local); }
+            Help { text: @tr("Remote · {}", item.remote); }
+            HorizontalLayout {
+                alignment: start; spacing: 10px;
+                Button {
+                    text: State.conflict-id == item.id && State.confirm.starts-with("local|")
+                        ? @tr("Confirm local") : @tr("Keep local");
+                    clicked => { root.choose(item.id, "local"); }
+                }
+                Button {
+                    text: State.conflict-id == item.id && State.confirm.starts-with("remote|")
+                        ? @tr("Confirm remote") : @tr("Use remote");
+                    clicked => { root.choose(item.id, "remote"); }
+                }
+            }
+        }
+    }
+}
+
+export component PrivacyPage inherits VerticalLayout {
+    spacing: 15px;
+    init => { if !Preferences.authorizing { Preferences.editing = false; } }
+    Card {
+        Toggle {
+            label: @tr("Private mode");
+            checked <=> State.privacy;
+            caption: @tr("Pause personal words, learning and context. Unmarked password fields may be undetectable.");
+        }
+        Line {}
+        learn := Setting {
+            label: @tr("Learn frequently used words");
+            caption: @tr("Learn from confirmed selections. Practice never contributes.");
+            if !State.privacy: PowerSwitch { label: learn.label; checked <=> State.learning; }
+            if State.privacy: Help { text: State.learning ? @tr("Paused") : @tr("Off"); }
+        }
+        Line {}
+        before := Setting {
+            label: @tr("Use preceding text for suggestions");
+            caption: @tr("Keep up to 64 preceding characters in memory until focus changes.");
+            if !State.privacy: PowerSwitch { label: before.label; checked <=> State.surrounding; }
+            if State.privacy: Help { text: State.surrounding ? @tr("Paused") : @tr("Off"); }
+        }
+    }
+    DataTools {}
+    SyncTools {}
 }

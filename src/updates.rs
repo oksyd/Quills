@@ -1,6 +1,7 @@
 //! The service only schedules a child. HTTP runs in that child or Settings.
 //! A local opt-in stays out of dictionary backups, sync and imported settings.
 mod github;
+pub(crate) mod proxy;
 
 use crate::paths::{self, AppPaths};
 use anyhow::{Context, Result, ensure};
@@ -83,7 +84,23 @@ pub enum Operation {
     Install(String),
 }
 
-pub async fn run(paths: &AppPaths, op: Operation) -> Result<Status> {
+pub enum Progress {
+    Downloading(u8),
+    Verifying,
+    OpeningInstaller,
+}
+
+// A manual lookup in an unpacked build only reads public version metadata.
+// It cannot touch the installed updater's cache, assets or daily schedule.
+pub async fn preview(paths: &AppPaths) -> Result<Status> {
+    Ok(match github::lookup(&github::client(paths)?).await? {
+        None => Status::NoRelease,
+        Some((version, _)) if version > current() => Status::Available(version),
+        Some(_) => Status::Current,
+    })
+}
+
+pub async fn run(paths: &AppPaths, op: Operation, progress: impl Fn(Progress)) -> Result<Status> {
     ensure!(supported());
     let dir = paths.cache_dir.join("updates");
     paths::create_dir(&dir)?;
@@ -98,11 +115,22 @@ pub async fn run(paths: &AppPaths, op: Operation) -> Result<Status> {
     let previous = fs::read_to_string(&index)
         .ok()
         .and_then(|s| github::stable(&s).ok());
-    let release = github::latest(&dir, |version| match &op {
-        Operation::Install(requested) => *requested == version.to_string(),
-        _ => enabled(paths),
-    })
-    .await?;
+    let client = github::client(paths)?;
+    let release = match github::lookup(&client).await? {
+        Some((version, release)) => {
+            if version > current() {
+                let download = match &op {
+                    Operation::Install(requested) => *requested == version.to_string(),
+                    _ => enabled(paths),
+                };
+                release
+                    .prepare(&client, &dir, &version, download, &progress)
+                    .await?;
+            }
+            Some(version)
+        }
+        None => None,
+    };
     let latest = release.as_ref().map(Version::to_string).unwrap_or_default();
     paths::atomic_write(&index, latest.as_bytes(), true)?;
     if let Some(old) = &previous
@@ -114,6 +142,7 @@ pub async fn run(paths: &AppPaths, op: Operation) -> Result<Status> {
     if let Status::Ready(version) = &state {
         match op {
             Operation::Install(requested) if requested == latest && supported() => {
+                progress(Progress::OpeningInstaller);
                 let result = Command::new("/usr/bin/xdg-open")
                     .arg(dir.join(github::filename(version)))
                     .stdin(Stdio::null())
@@ -140,7 +169,7 @@ async fn notify(version: &Version) -> Result<()> {
     let name = "org.freedesktop.Notifications";
     let bus = zbus::Connection::session().await?;
     let title = tf!("Quills {} is ready to install", version);
-    let body = tr!("Open General → About & updates in Quills Settings.");
+    let body = tr!("Open the About tab in Quills Settings to install the update.");
     bus.call_method(
         Some(name),
         "/org/freedesktop/Notifications",
@@ -163,9 +192,11 @@ async fn notify(version: &Version) -> Result<()> {
 
 pub async fn background(paths: &AppPaths) -> Result<()> {
     if supported() && due(paths) {
-        run(paths, Operation::Automatic).await.map_err(|_| {
-            anyhow::anyhow!("{}", tr!("Could not check or verify the GitHub release."))
-        })?;
+        run(paths, Operation::Automatic, |_| {})
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("{}", tr!("Could not check or verify the GitHub release."))
+            })?;
     }
     Ok(())
 }
@@ -243,7 +274,7 @@ mod tests {
         let p = paths::fixture(root.path());
         set_enabled(&p, true)?;
         background(&p).await?;
-        assert!(run(&p, Operation::Check).await.is_err());
+        assert!(run(&p, Operation::Check, |_| {}).await.is_err());
         assert!(!p.cache_dir.exists());
         Ok(())
     }

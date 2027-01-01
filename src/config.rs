@@ -122,8 +122,8 @@ impl Default for Config {
             annotations: false,
             completion: false,
             rerank: false,
-            vertical: true,
-            follow_panel: true,
+            vertical: false,
+            follow_panel: false,
             developer: true,
             spellings: BTreeMap::new(),
             inactive_domains: vec![],
@@ -449,9 +449,18 @@ pub fn shortcut(value: &str) -> Option<(u8, ShortcutKey)> {
 mod tests {
     use super::*;
     #[test]
-    fn new_installs_follow_the_desktop_and_legacy_choices_are_preserved() {
+    fn new_installs_use_five_horizontal_candidates_and_the_system_theme() {
         let new = Config::default();
-        assert!(new.follow_panel && new.follow_system);
+        assert_eq!(new.page_size, 5);
+        assert!(!new.follow_panel && !new.vertical && new.follow_system);
+    }
+
+    #[test]
+    fn saved_layout_and_theme_choices_are_preserved() {
+        let system = Config::parse("follow_panel = true\nvertical = true").unwrap();
+        assert!(system.follow_panel && system.vertical);
+        let vertical = Config::parse("vertical = true").unwrap();
+        assert!(!vertical.follow_panel && vertical.vertical);
         let old = Config::parse("vertical = false\ndark = true").unwrap();
         assert!(!old.follow_panel && !old.follow_system);
         assert!(!old.vertical && old.dark);

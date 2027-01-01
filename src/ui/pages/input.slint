@@ -1,99 +1,172 @@
-import { SpinBox } from "std-widgets.slint";
-import { Card, Setting, Toggle, Help, Section, Line, State, Action } from "../components/common.slint";
-import { Segments } from "general.slint";
+import { CheckBox, ComboBox } from "std-widgets.slint";
+import { Action, Card, DisclosureRow, Help, InputGroup, Line, OptionRow, Section, Segments, Setting, State, Toggle } from "../components/common.slint";
+import { CandidateSettings } from "candidates.slint";
+import { CustomLayout, KeyDiagram, Shortcuts } from "typing.slint";
 
-// This diagram demonstrates layout only. The live practice area remains
-// independent of the host panel and uses real candidates.
-component CandidateExample inherits Rectangle {
-    private property <[string]> words: ["你", "尼", "拟", "泥", "逆", "腻", "妮", "倪", "匿"];
-    private property <length> step: min(84px, (root.width - 36px) / max(3, State.count));
-    height: State.vertical ? max(174px, 60px + 29px * State.count) : 126px;
-    background: State.dark ? #212c3b : #f5f7fa;
-    border-radius: 13px;
-    Text {
-        x: 20px; y: 14px; height: 24px;
-        text: State.layout == 0 ? @tr("System layout · example")
-            : @tr("Candidate preview");
-        font-weight: 600; color: State.muted;
+component ResetGroup inherits Action {
+    in property <InputGroup> group;
+    width: 34px; height: 32px;
+    label: group == InputGroup.basics ? @tr("Reset basic input")
+        : group == InputGroup.candidates ? @tr("Reset candidates")
+        : group == InputGroup.assistance ? @tr("Reset typing assistance")
+        : group == InputGroup.fuzzy ? @tr("Reset fuzzy Pinyin")
+        : @tr("Reset shortcuts");
+    enabled: !State.save-failed;
+    activate => {
+        State.notice = "";
+        State.reset-group = root.group;
+        State.confirm = "reset";
     }
-    if State.vertical: VerticalLayout {
-        x: 20px; width: max(120px, parent.width / 2 - 116px);
-        alignment: center; spacing: 7px;
-        Text { text: "ni"; font-size: 24px; color: State.ink; }
-        Help { text: @tr("Number keys select a candidate."); }
+    Image {
+        source: @image-url("../icons/reset.svg"); width: 18px; height: 18px;
+        colorize: root.hovered ? State.ink : State.muted;
+        accessible-role: none;
     }
-    Rectangle {
-        x: State.vertical ? (parent.width - self.width) / 2 : 18px;
-        y: State.vertical ? 15px : 50px;
-        width: State.vertical ? 146px : parent.width - 36px;
-        height: State.vertical ? State.count * 29px + 30px : 56px;
-        background: State.surface; border-color: State.line; border-width: 1px; border-radius: 10px;
-        if State.vertical: Text {
-            text: "ni"; x: 15px; y: 4px; height: 20px; color: State.muted;
-        }
-        for word[i] in root.words: Rectangle {
-            visible: i < State.count;
-            x: State.vertical ? 6px : (parent.width - State.count * root.step)/2 + i * root.step + 3px;
-            y: State.vertical ? 25px + i * 29px : 9px;
-            width: State.vertical ? parent.width - 12px : root.step - 6px;
-            height: State.vertical ? 27px : 38px;
-            background: i == 0 ? State.primary : transparent; border-radius: 6px;
-            Text {
-                text: (i + 1) + "   " + word;
-                x: State.vertical ? 10px : 0px; width: parent.width - self.x;
-                horizontal-alignment: State.vertical ? left : center;
-                vertical-alignment: center;
-                color: i == 0 ? State.on-primary : State.ink;
-                font-size: 15px;
-            }
-        }
+    Tooltip { text: @markdown("\{root.label}"); }
+}
+
+component InputSection inherits VerticalLayout {
+    in property <string> title;
+    in property <InputGroup> group;
+    spacing: 5px;
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 4px;
+        Section { text: root.title; horizontal-stretch: 1; }
+        ResetGroup { group: root.group; }
+    }
+    Card {
+        compact: true;
+        @children
     }
 }
 
-export component CandidatePage inherits VerticalLayout {
-    private property <bool> advanced;
-    spacing: 15px;
-    Card {
+export component InputPage inherits VerticalLayout {
+    in property <string> candidates-label;
+    in property <string> apps-label;
+    in-out property <bool> fuzzy-open;
+    in-out property <bool> shortcuts-open;
+    callback open-apps();
+    private property <int> count: (State.fuzzy-z ? 1 : 0) + (State.fuzzy-c ? 1 : 0)
+        + (State.fuzzy-s ? 1 : 0) + (State.fuzzy-n ? 1 : 0) + (State.fuzzy-an ? 1 : 0)
+        + (State.fuzzy-en ? 1 : 0) + (State.fuzzy-in ? 1 : 0);
+    spacing: 16px;
+    InputSection {
+        group: InputGroup.basics;
+        title: @tr("Basic input");
         Setting {
-            label: @tr("Candidates per page");
-            SpinBox { width: 120px; minimum: 3; maximum: 9; value <=> State.count; accessible-label: parent.label; }
-        }
-        Line {}
-        Setting {
-            label: @tr("Layout");
-            Segments {
-                first: @tr("Horizontal");
-                second: @tr("Vertical");
-                allow-system: true; choice <=> State.layout;
+            label: @tr("Pinyin scheme");
+            caption: State.scheme == 0 ? @tr("Use v for ü and ' for syllable boundaries.") : "";
+            ComboBox {
+                width: State.field-width; model: State.schemes;
+                current-index <=> State.scheme; accessible-label: parent.label;
+                selected(v) => { State.action("preview"); }
             }
         }
-        CandidateExample {}
-        Help { text: @tr("GNOME controls the actual position, font and scaling. Some panels override the layout."); }
+        if State.scheme > 0: KeyDiagram {}
+        if State.scheme == 4: CustomLayout {}
+        Line {}
+        Setting {
+            label: @tr("Punctuation");
+            Segments {
+                first: @tr("English");
+                second: @tr("Chinese");
+                right <=> State.punctuation;
+            }
+        }
+        Line {}
+        Setting {
+            label: @tr("Character width");
+            Segments {
+                first: @tr("Half width");
+                second: @tr("Full width");
+                right <=> State.full-width;
+            }
+        }
+    }
+    InputSection {
+        group: InputGroup.candidates;
+        title: root.candidates-label;
+        CandidateSettings {}
+    }
+    InputSection {
+        group: InputGroup.assistance;
+        title: @tr("Typing assistance");
+        if State.scheme == 0: Toggle {
+            label: @tr("Correct typing mistakes"); checked <=> State.correction;
+        }
+        if State.scheme == 0: Line {}
+        Toggle {
+            label: @tr("Suggest completions"); checked <=> State.completion;
+            caption: @tr("Completions are inserted only when selected.");
+        }
+        Line {}
+        Toggle {
+            label: @tr("Recognize web addresses and paths");
+            checked <=> State.technical;
+            caption: @tr("Preserve URLs, paths, versions and email addresses.");
+        }
+        Line {}
+        Toggle {
+            label: @tr("Show annotations"); checked <=> State.annotations;
+            caption: @tr("Label corrections, completions and fuzzy matches.");
+        }
+        Line {}
+        Toggle {
+            label: @tr("Smart ranking · Experimental"); checked <=> State.rerank;
+            caption: @tr("Use an on-device model to refine the order of candidates.");
+        }
     }
     Card {
-        Toggle { label: @tr("Show annotations"); checked <=> State.annotations;
-            caption: @tr("Label corrections, completions and fuzzy matches."); }
+        compact: true;
+        if State.scheme == 0: DisclosureRow {
+            label: @tr("Fuzzy Pinyin");
+            expanded <=> root.fuzzy-open;
+            caption: root.count == 0 ? @tr("No pairs selected")
+                : @tr("{n} pair selected" | "{n} pairs selected" % root.count);
+        }
+        if State.scheme == 0 && root.fuzzy-open: HorizontalLayout {
+            spacing: 16px; cross-axis-alignment: center;
+            GridLayout {
+                spacing: 14px;
+                Row {
+                    CheckBox { text: "z / zh"; checked <=> State.fuzzy-z; }
+                    CheckBox { text: "c / ch"; checked <=> State.fuzzy-c; }
+                    CheckBox { text: "s / sh"; checked <=> State.fuzzy-s; }
+                    CheckBox { text: "n / l"; checked <=> State.fuzzy-n; }
+                }
+                Row {
+                    CheckBox { text: "an / ang"; checked <=> State.fuzzy-an; }
+                    CheckBox { text: "en / eng"; checked <=> State.fuzzy-en; }
+                    CheckBox { text: "in / ing"; checked <=> State.fuzzy-in; }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ResetGroup { group: InputGroup.fuzzy; }
+        }
+        if State.scheme == 0: Line {}
+        DisclosureRow {
+            label: @tr("Shortcuts");
+            caption: @tr("Input mode, script, punctuation, private mode and paging");
+            expanded <=> root.shortcuts-open;
+        }
+        if root.shortcuts-open: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 12px; cross-axis-alignment: center;
+                Help {
+                    horizontal-stretch: 1;
+                    text: @tr("Select a binding and press the keys. Esc cancels. Page shortcuts work only while composing.");
+                }
+                ResetGroup { group: InputGroup.shortcuts; }
+            }
+            Shortcuts {}
+        }
         Line {}
-        Toggle { label: @tr("Suggest completions"); checked <=> State.completion;
-            caption: @tr("Completions are inserted only when selected."); }
-    }
-    Action {
-        height: 40px; label: @tr("Advanced");
-        accessible-expanded: root.advanced; activate => { root.advanced = !root.advanced; }
-        Text {
-            x: 18px; text: parent.label; color: State.ink; vertical-alignment: center; accessible-role: none;
-        }
-        Image {
-            x: parent.width - 44px; source: @image-url("../icons/down.svg");
-            width: 24px; height: 24px; colorize: State.muted;
-            transform-rotation: root.advanced ? 180deg : 0deg;
-        }
-    }
-    if root.advanced: Card {
-        Toggle {
-            label: @tr("Smart ranking · Experimental");
-            checked <=> State.rerank;
-            caption: @tr("Reorder candidates using a neural model on this device. Falls back to standard ranking if unavailable or late.");
+        OptionRow {
+            label: root.apps-label;
+            caption: @tr("Set input mode and learning for each app");
+            activate => { root.open-apps(); }
         }
     }
 }

@@ -25,6 +25,7 @@ use zbus::{
 const NAME: &str = "org.freedesktop.IBus.Quills";
 const FACTORY: &str = "/org/freedesktop/IBus/Factory";
 const ENGINE: &str = "org.freedesktop.IBus.Engine";
+const INPUT_MODE: &str = "InputMode";
 type Value = Variant<'static>;
 type Attachments = HashMap<String, Value>;
 type Contexts = Arc<RwLock<Vec<(String, Weak<Mutex<Context>>)>>>;
@@ -81,10 +82,33 @@ fn lookup(session: &Session) -> Value {
 fn property_list(props: Vec<Value>) -> Value {
     Variant::from(("IBusPropList", Attachments::new(), props))
 }
-fn properties(session: &Session) -> Value {
-    let mut props = vec![];
+fn properties(session: &Session) -> (Value, Value) {
+    let enabled = session.input_enabled();
+    let property = |key: &'static str, title: &str, active: bool, symbol: &str| {
+        Variant::from((
+            "IBusProperty",
+            Attachments::new(),
+            key,
+            u32::from(key != "settings"),
+            text(title),
+            "",
+            text(title),
+            key != INPUT_MODE || enabled,
+            true,
+            u32::from(active),
+            property_list(vec![]),
+            text(symbol),
+        ))
+    };
+    let chinese = enabled && session.mode == Mode::Chinese;
+    let mode = property(
+        INPUT_MODE,
+        tr!("Chinese"),
+        chinese,
+        if chinese { "翎" } else { "英" },
+    );
+    let mut props = vec![mode.clone()];
     for (key, title, active) in [
-        ("mode", tr!("Chinese"), session.mode == Mode::Chinese),
         (
             "traditional",
             tr!("Traditional Chinese"),
@@ -99,22 +123,9 @@ fn properties(session: &Session) -> Value {
         ("privacy", tr!("Private mode"), session.private()),
         ("settings", tr!("Quills Settings"), false),
     ] {
-        props.push(Variant::from((
-            "IBusProperty",
-            Attachments::new(),
-            key,
-            u32::from(key != "settings"),
-            text(title),
-            "",
-            text(title),
-            true,
-            true,
-            u32::from(active),
-            property_list(vec![]),
-            text(title),
-        )));
+        props.push(property(key, title, active, title));
     }
-    property_list(props)
+    (property_list(props), mode)
 }
 
 fn app_id(client: &str) -> Option<String> {
@@ -215,8 +226,10 @@ impl Context {
             .await
     }
     async fn menu(&self, e: &SignalEmitter<'_>) -> zbus::Result<()> {
-        e.emit(ENGINE, "RegisterProperties", &(properties(&self.session),))
-            .await
+        let (menu, mode) = properties(&self.session);
+        e.emit(ENGINE, "RegisterProperties", &(menu,)).await?;
+        // GNOME Shell only reads the first registration after an engine switch.
+        e.emit(ENGINE, "UpdateProperty", &(mode,)).await
     }
     async fn focus(
         &mut self,
@@ -277,9 +290,10 @@ impl Context {
         e: &SignalEmitter<'_>,
     ) -> zbus::Result<()> {
         let was_private = self.session.private();
+        let was_enabled = self.session.input_enabled();
         self.session
             .set_content(matches!(purpose, 8 | 9), hints & (1 << 11) != 0);
-        if self.session.private() != was_private {
+        if self.session.private() != was_private || self.session.input_enabled() != was_enabled {
             self.menu(e).await?;
         }
         self.sync_surrounding(e).await?;
@@ -554,6 +568,7 @@ impl Engine {
             });
         } else {
             let mut ctx = self.0.lock().await;
+            let name = if name == INPUT_MODE { "mode" } else { name };
             ctx.session.toggle(name);
             if name == "mode" {
                 ctx.remember();
@@ -661,6 +676,8 @@ mod tests {
             lookup(&s).value_signature().to_string(),
             "(sa{sv}uubbiavav)"
         );
-        assert_eq!(properties(&s).value_signature().to_string(), "(sa{sv}av)");
+        let (menu, mode) = properties(&s);
+        assert_eq!(menu.value_signature().to_string(), "(sa{sv}av)");
+        assert_eq!(mode.value_signature().to_string(), "(sa{sv}suvsvbbuvv)");
     }
 }

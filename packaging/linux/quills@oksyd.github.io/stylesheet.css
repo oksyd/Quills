@@ -1,0 +1,77 @@
+.quills-candidates .candidate-popup-content {
+    padding: 5px;
+    spacing: 4px;
+    border-radius: 12px;
+    border: 1px solid #dce1e8;
+    background-color: #fcfdff;
+    color: #1a212c;
+    box-shadow: 0 2px 6px 0 rgba(15, 24, 38, 0.10);
+}
+
+.quills-candidates .candidate-box {
+    padding: 6px 10px;
+    border-radius: 7px;
+}
+
+.quills-candidates .candidate-index {
+    padding: 1px 6px 0 0;
+    font-size: 0.9em;
+    color: #5d6878;
+}
+
+.quills-candidates .horizontal .candidate-page-button-box {
+    padding-left: 5px;
+}
+
+.quills-candidates .vertical .candidate-page-button-box {
+    padding-top: 5px;
+}
+
+.quills-candidates .candidate-page-button {
+    background-color: transparent;
+    border-radius: 7px;
+}
+
+.quills-candidates .candidate-page-button StIcon {
+    icon-size: 14px;
+}
+
+.quills-candidates .candidate-page-button:hover,
+.quills-candidates .candidate-box:hover {
+    background-color: #edf1f6;
+    color: #1a212c;
+}
+
+.quills-candidates .candidate-box:selected {
+    background-color: #d6dfeb;
+    color: #162334;
+}
+
+.quills-candidates .candidate-box:selected .candidate-index {
+    color: #40536b;
+}
+
+.quills-candidates:quills-dark .candidate-popup-content {
+    background-color: #222a36;
+    border-color: #414d5e;
+    color: #f1f4fa;
+}
+
+.quills-candidates:quills-dark .candidate-index {
+    color: #b2bfd1;
+}
+
+.quills-candidates:quills-dark .candidate-page-button:hover,
+.quills-candidates:quills-dark .candidate-box:hover {
+    background-color: #354151;
+    color: #f1f4fa;
+}
+
+.quills-candidates:quills-dark .candidate-box:selected {
+    background-color: #bdcbde;
+    color: #131e2d;
+}
+
+.quills-candidates:quills-dark .candidate-box:selected .candidate-index {
+    color: #33455a;
+}

@@ -1,6 +1,6 @@
 //! Single-flight configuration writes. Editing during a save is allowed, but
 //! the next write always starts from the latest complete editor state.
-use super::{State, Ui, read};
+use super::{Dictionary, State, Ui, read};
 use crate::storage::Request;
 use anyhow::{Result, bail};
 use slint::ComponentHandle;
@@ -9,10 +9,29 @@ impl Ui {
     pub(super) fn save(&self, s: &State, event: &str) -> Result<()> {
         self.refresh_language(s)?;
         match event {
-            "close" => {
+            "close" | "discard-drafts" => {
+                if event == "discard-drafts" && s.get_confirm() != event {
+                    return Ok(());
+                }
                 if s.get_save_failed() {
                     return Ok(());
                 }
+                if let Some(window) = self.window.upgrade() {
+                    let dictionary = window.global::<Dictionary>();
+                    let drafts = [dictionary.invoke_draft(0), dictionary.invoke_draft(1)];
+                    if drafts.iter().any(|draft| draft.busy) {
+                        bail!(tr!("Wait for dictionary changes to finish before closing."));
+                    }
+                    if event == "close"
+                        && drafts
+                            .iter()
+                            .any(|draft| draft.editing && draft.entry != draft.original)
+                    {
+                        s.set_confirm("discard-drafts".into());
+                        return Ok(());
+                    }
+                }
+                s.set_confirm("".into());
                 s.set_closing(true);
             }
             "saved" | "save-failed" => {
@@ -35,11 +54,6 @@ impl Ui {
                     }
                     return Ok(());
                 }
-                if self.saved.borrow().language != sent.language
-                    && (sent.language == "en") == s.get_en()
-                {
-                    self.send(Request::Status, "status");
-                }
                 self.saved.replace(sent);
             }
             _ => {}
@@ -48,7 +62,9 @@ impl Ui {
         let edited = read(s, self.draft.borrow().clone());
         let mut cfg = match edited {
             Ok(cfg) => {
-                if event == "autosave" && s.get_confirm() == "reset" {
+                if event == "autosave"
+                    && matches!(s.get_confirm().as_str(), "reset" | "discard-drafts")
+                {
                     s.set_confirm("".into());
                     s.set_notice("".into());
                 }
@@ -131,7 +147,10 @@ impl Ui {
             cmd.args(["--save", "--filename", name]);
         }
         let page = s.get_page();
-        let tab = s.get_dictionary_tab();
+        let Some(window) = self.window.upgrade() else {
+            return Ok(());
+        };
+        let tab = window.global::<Dictionary>().get_tab();
         let weak = self.window.clone();
         s.set_browsing(true);
         self.rt.spawn(async move {
@@ -139,7 +158,7 @@ impl Ui {
             let _ = weak.upgrade_in_event_loop(move |w| {
                 let state = w.global::<State>();
                 state.set_browsing(false);
-                if state.get_page() != page || state.get_dictionary_tab() != tab {
+                if state.get_page() != page || w.global::<Dictionary>().get_tab() != tab {
                     return;
                 }
                 if let Ok(out) = output {

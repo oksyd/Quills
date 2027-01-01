@@ -6,6 +6,7 @@ use super::*;
 const REMOTE: Option<&str> = Some("org.gnome.Mutter.RemoteDesktop");
 const SEAT: Option<&str> = Some("org.gnome.Mutter.RemoteDesktop.Session");
 const DISPLAY: &str = "wayland-quills-test";
+const CANDIDATES: &str = "quills@oksyd.github.io";
 
 fn desktop(name: &str, root: &Path) -> Command {
     let mut c = isolated(name, root);
@@ -42,6 +43,37 @@ struct Seat {
     path: OwnedObjectPath,
 }
 impl Seat {
+    async fn set_candidates_extension(&self, enable: bool) -> Result<()> {
+        let shell = zbus::Proxy::new(
+            &self.bus,
+            "org.gnome.Shell",
+            "/org/gnome/Shell",
+            "org.gnome.Shell.Extensions",
+        )
+        .await?;
+        let (method, state) = if enable {
+            ("EnableExtension", 1.0) // ACTIVE
+        } else {
+            ("DisableExtension", 2.0) // INACTIVE
+        };
+        let accepted: bool = shell.call(method, &(CANDIDATES,)).await?;
+        ensure!(accepted, "Shell rejected {method}");
+        // Enabling an extension loads the module asynchronously.
+        for _ in 0..40 {
+            let reply = shell
+                .call_method("GetExtensionInfo", &(CANDIDATES,))
+                .await?;
+            let body = reply.body();
+            let info: std::collections::HashMap<String, Variant<'_>> = body.deserialize()?;
+            if info.get("state") == Some(&Variant::F64(state)) {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        let errors: Vec<String> = shell.call("GetExtensionErrors", &(CANDIDATES,)).await?;
+        anyhow::bail!("{method} did not complete: {errors:?}")
+    }
+
     async fn open(root: &Path) -> Result<Self> {
         let bus = Builder::address(format!("unix:path={}/session", root.display()).as_str())
             .build()
@@ -285,6 +317,17 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
     timeout(Duration::from_secs(38), async {
         let tmp = prepare(false)?;
         let dir = tmp.path();
+        let test_extension = app == Editor::Gnome && !xwayland;
+        if test_extension {
+            let extensions = dir.join("share/gnome-shell/extensions");
+            fs::create_dir_all(&extensions)?;
+            std::os::unix::fs::symlink(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("packaging/linux")
+                    .join(CANDIDATES),
+                extensions.join(CANDIDATES),
+            )?;
+        }
         // Use only the test's Quills registration, even when a system DEB
         // with the same service name has already been installed.
         for name in [
@@ -369,7 +412,12 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             sleep(Duration::from_millis(120)).await;
         }
         ensure!(active, "GNOME did not activate Quills");
-        seat.type_ascii(b"nihao ").await?;
+        seat.type_ascii(b"nihao").await?;
+        if test_extension {
+            // Apply the style to an open popup without losing the composition.
+            seat.set_candidates_extension(true).await?;
+        }
+        seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好"]).await?;
         set_scale(dir, "1.5")?;
         sleep(Duration::from_millis(300)).await;
@@ -382,7 +430,11 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         app.check(&seat, &file, &["你好", "我去巴刹"]).await?;
         // GNOME's default move-to-monitor-right shortcut.
         seat.shortcut(&[0xffeb, 0xffe1], 0xff53).await?;
-        seat.type_ascii(b"maicai ").await?;
+        seat.type_ascii(b"maicai").await?;
+        if test_extension {
+            seat.set_candidates_extension(false).await?;
+        }
+        seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好", "我去巴刹", "买菜"])
             .await?;
         if app == Editor::Ptyxis {

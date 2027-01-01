@@ -16,8 +16,8 @@ msgid "Automatic updates"
 msgstr "自动更新"
 
 msgctxt "AboutPage"
-msgid "Install the Quills DEB to use updates. Previews stay offline."
-msgstr "安装银翎 DEB 后可使用更新功能。免安装预览不会联网检查更新。"
+msgid "Preview builds can check versions. Install the DEB for automatic updates."
+msgstr "预览版可手动检查版本。安装 DEB 后可开启自动更新。"
 
 msgctxt "AboutPage"
 msgid "Check for updates"
@@ -60,16 +60,24 @@ msgid "Install {}"
 msgstr "升级到 {}"
 
 msgctxt "AboutPage"
-msgid "Offline Chinese input for GNOME and IBus."
-msgstr "面向 GNOME 与 IBus 的离线中文输入法。"
+msgid "HTTP proxy"
+msgstr "HTTP 代理"
+
+msgctxt "AboutPage"
+msgid "For update checks and downloads only."
+msgstr "仅用于检查和下载更新。"
+
+msgctxt "AboutPage"
+msgid "Use environment settings"
+msgstr "跟随环境变量"
 
 msgctxt "AboutPage"
 msgid "Refresh"
 msgstr "重新检查"
 
 msgctxt "AboutPage"
-msgid "Check GitHub Releases daily and download stable updates. You confirm installation."
-msgstr "每天检查 GitHub Releases 并下载正式版更新，安装前由你确认。"
+msgid "Check daily and download stable releases. You confirm installation."
+msgstr "每天检查并下载正式版更新，安装前由你确认。"
 
 msgctxt "AboutPage"
 msgid "Report destination"
@@ -155,6 +163,14 @@ msgctxt "AppsPage"
 msgid "Use defaults"
 msgstr "跟随默认"
 
+msgctxt "BindingAction"
+msgid "Clear"
+msgstr "清除"
+
+msgctxt "BindingAction"
+msgid "Reset"
+msgstr "恢复默认"
+
 msgctxt "CandidateExample"
 msgid "Candidate preview"
 msgstr "排列预览"
@@ -167,53 +183,25 @@ msgctxt "CandidateExample"
 msgid "System layout · example"
 msgstr "跟随系统 · 示例"
 
-msgctxt "CandidatePage"
-msgid "Advanced"
-msgstr "高级设置"
-
-msgctxt "CandidatePage"
+msgctxt "CandidateSettings"
 msgid "Candidates per page"
 msgstr "每页候选数"
 
-msgctxt "CandidatePage"
-msgid "Completions are inserted only when selected."
-msgstr "补全内容需要明确选中才会上屏。"
-
-msgctxt "CandidatePage"
-msgid "GNOME controls the actual position, font and scaling. Some panels override the layout."
-msgstr "实际候选窗的位置、字体与缩放由 GNOME 控制，部分面板会使用自己的排列方式。"
-
-msgctxt "CandidatePage"
+msgctxt "CandidateSettings"
 msgid "Horizontal"
 msgstr "横排"
 
-msgctxt "CandidatePage"
-msgid "Label corrections, completions and fuzzy matches."
-msgstr "标注纠错、补全和模糊音等候选来源。"
-
-msgctxt "CandidatePage"
+msgctxt "CandidateSettings"
 msgid "Layout"
 msgstr "候选排列"
 
-msgctxt "CandidatePage"
-msgid "Reorder candidates using a neural model on this device. Falls back to standard ranking if unavailable or late."
-msgstr "在本机用神经网络调整候选顺序。模型不可用或响应过慢时，沿用基础排序。"
-
-msgctxt "CandidatePage"
-msgid "Show annotations"
-msgstr "显示候选注释"
-
-msgctxt "CandidatePage"
-msgid "Smart ranking · Experimental"
-msgstr "智能候选排序 · 实验性"
-
-msgctxt "CandidatePage"
-msgid "Suggest completions"
-msgstr "输入补全"
-
-msgctxt "CandidatePage"
+msgctxt "CandidateSettings"
 msgid "Vertical"
 msgstr "竖排"
+
+msgctxt "CandidateSettings"
+msgid "Your desktop controls the appearance and may override this layout."
+msgstr "实际外观和排列方式取决于桌面环境。"
 
 msgctxt "Choices"
 msgid "Select"
@@ -417,7 +405,7 @@ msgstr "导入与导出"
 
 msgctxt "DictionaryPage"
 msgid "My words"
-msgstr "我的词库"
+msgstr "我的词语"
 
 msgctxt "DictionaryPage"
 msgid "Phrases"
@@ -427,9 +415,57 @@ msgctxt "DictionaryPage"
 msgid "Private mode pauses personal and extension dictionaries."
 msgstr "隐私模式已开启，输入时暂停使用个人词库和扩展词库。"
 
-msgctxt "Disclosure"
-msgid "Collapse"
-msgstr "收起"
+msgctxt "EntryList"
+msgid "Add names and terms to your Pinyin suggestions."
+msgstr "添加常用的人名和术语，输入拼音时就能选到。"
+
+msgctxt "EntryList"
+msgid "Find a phrase or trigger"
+msgstr "搜索快捷短语或触发码"
+
+msgctxt "EntryList"
+msgid "Find a word or reading"
+msgstr "搜索词语或拼音"
+
+msgctxt "EntryList"
+msgid "New phrase"
+msgstr "添加快捷短语"
+
+msgctxt "EntryList"
+msgid "New word"
+msgstr "添加词语"
+
+msgctxt "EntryList"
+msgid "No matches"
+msgstr "没有匹配的结果"
+
+msgctxt "EntryList"
+msgid "No phrases yet"
+msgstr "还没有快捷短语"
+
+msgctxt "EntryList"
+msgid "No words yet"
+msgstr "还没有个人词语"
+
+msgctxt "EntryList"
+msgid "Retry"
+msgstr "重试保存"
+
+msgctxt "EntryList"
+msgid "Searching…"
+msgstr "正在查找应用…"
+
+msgctxt "EntryList"
+msgid "Try a different word or spelling."
+msgstr "试试其他关键词或拼写。"
+
+msgctxt "EntryList"
+msgid "Type a short trigger to insert a longer phrase."
+msgstr "设置一个简短的触发码，快速输入一段文字。"
+
+msgctxt "EntryList"
+msgid "Showing the first 100 results. Narrow the search to find more."
+msgstr "仅显示前 100 条结果，请缩小搜索范围。"
 
 msgctxt "ExtensionList"
 msgid "Add dictionary"
@@ -505,10 +541,6 @@ msgid_plural "{n} entries"
 msgstr[0] "{n} 条词语"
 
 msgctxt "Footer"
-msgid "Changes save automatically"
-msgstr "更改自动保存"
-
-msgctxt "Footer"
 msgid "Discard unsaved"
 msgstr "放弃未保存的更改"
 
@@ -523,6 +555,62 @@ msgstr "重试保存"
 msgctxt "Footer"
 msgid "Saving…"
 msgstr "保存中…"
+
+msgctxt "Footer"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "Footer"
+msgid "Confirm reset"
+msgstr "确认恢复默认"
+
+msgctxt "Footer"
+msgid "Discard and close"
+msgstr "放弃并关闭"
+
+msgctxt "Footer"
+msgid "Discard unsaved dictionary edits and close?"
+msgstr "放弃未保存的词库编辑并关闭窗口？"
+
+msgctxt "Footer"
+msgid "Keep editing"
+msgstr "继续编辑"
+
+msgctxt "Footer"
+msgid "Reset application settings and remove all app rules?"
+msgstr "恢复应用偏好默认设置并移除所有应用规则？"
+
+msgctxt "Footer"
+msgid "Reset extension settings? Custom spellings will be removed."
+msgstr "恢复扩展词库默认设置？自定义拼写会被移除。"
+
+msgctxt "Footer"
+msgid "Reset privacy settings and disconnect sync?"
+msgstr "恢复隐私默认设置并断开同步？"
+
+msgctxt "Footer"
+msgid "Reset settings on this page?"
+msgstr "恢复本页默认设置？"
+
+msgctxt "Footer"
+msgid "Clear all fuzzy Pinyin pairs?"
+msgstr "清除所有模糊音组合？"
+
+msgctxt "Footer"
+msgid "Reset basic input and remove custom key mappings?"
+msgstr "恢复基础输入默认设置并移除自定义键位？"
+
+msgctxt "Footer"
+msgid "Reset candidate count and layout?"
+msgstr "恢复默认候选数量和排列方式？"
+
+msgctxt "Footer"
+msgid "Reset typing assistance, including smart ranking?"
+msgstr "恢复智能辅助默认设置，包括智能候选排序？"
+
+msgctxt "Footer"
+msgid "Restore the default shortcuts?"
+msgstr "恢复默认快捷键？"
 
 msgctxt "GeneralPage"
 msgid "Appearance"
@@ -546,7 +634,7 @@ msgstr "英文"
 
 msgctxt "GeneralPage"
 msgid "Initial mode"
-msgstr "默认中英文状态"
+msgstr "默认输入模式"
 
 msgctxt "GeneralPage"
 msgid "Light"
@@ -568,6 +656,10 @@ msgctxt "GeneralPage"
 msgid "Traditional"
 msgstr "繁體"
 
+msgctxt "GeneralPage"
+msgid "Turn on Pinyin to type Chinese and practice here."
+msgstr "开启拼音转换后，就能输入中文并在这里试打。"
+
 msgctxt "Header"
 msgid "Close"
 msgstr "关闭"
@@ -585,6 +677,10 @@ msgid "Restore"
 msgstr "还原"
 
 msgctxt "InputPage"
+msgid "Set input mode and learning for each app"
+msgstr "按应用设置输入模式和学习偏好"
+
+msgctxt "InputPage"
 msgid "Character width"
 msgstr "字符宽度"
 
@@ -593,20 +689,8 @@ msgid "Chinese"
 msgstr "中文标点"
 
 msgctxt "InputPage"
-msgid "Chinese / English   {}      Paging   {} / {}"
-msgstr "中英文切换   {}      候选翻页   {} / {}"
-
-msgctxt "InputPage"
 msgid "Correct typing mistakes"
 msgstr "拼音纠错"
-
-msgctxt "InputPage"
-msgid "Edit keys"
-msgstr "设置快捷键"
-
-msgctxt "InputPage"
-msgid "Edit pairs"
-msgstr "设置模糊音"
 
 msgctxt "InputPage"
 msgid "English"
@@ -627,10 +711,6 @@ msgstr "半角"
 msgctxt "InputPage"
 msgid "No pairs selected"
 msgstr "未开启"
-
-msgctxt "InputPage"
-msgid "Not set"
-msgstr "未设置"
 
 msgctxt "InputPage"
 msgid "Pinyin scheme"
@@ -660,6 +740,46 @@ msgctxt "InputPage"
 msgid "{n} pair selected"
 msgid_plural "{n} pairs selected"
 msgstr[0] "已开启 {n} 组"
+
+msgctxt "InputPage"
+msgid "Select a binding and press the keys. Esc cancels. Page shortcuts work only while composing."
+msgstr "点击键位后按下快捷键，Esc 取消。翻页键仅在组字时生效。"
+
+msgctxt "InputPage"
+msgid "Typing assistance"
+msgstr "智能辅助"
+
+msgctxt "InputPage"
+msgid "Basic input"
+msgstr "基础输入"
+
+msgctxt "InputPage"
+msgid "Completions are inserted only when selected."
+msgstr "补全内容需要明确选中才会上屏。"
+
+msgctxt "InputPage"
+msgid "Input mode, script, punctuation, private mode and paging"
+msgstr "中英文切换、简繁切换、标点、隐私模式和翻页"
+
+msgctxt "InputPage"
+msgid "Label corrections, completions and fuzzy matches."
+msgstr "标注纠错、补全和模糊音等候选来源。"
+
+msgctxt "InputPage"
+msgid "Show annotations"
+msgstr "显示候选注释"
+
+msgctxt "InputPage"
+msgid "Smart ranking · Experimental"
+msgstr "智能候选排序 · 实验性"
+
+msgctxt "InputPage"
+msgid "Suggest completions"
+msgstr "输入补全"
+
+msgctxt "InputPage"
+msgid "Use an on-device model to refine the order of candidates."
+msgstr "使用本机模型调整候选顺序。"
 
 msgctxt "KeyDiagram"
 msgid "Initials above, finals below. Examples use the current layout."
@@ -714,14 +834,6 @@ msgid "Edit word"
 msgstr "编辑词语"
 
 msgctxt "MyEntries"
-msgid "Find a phrase or trigger"
-msgstr "搜索快捷短语或触发码"
-
-msgctxt "MyEntries"
-msgid "Find a word or reading"
-msgstr "搜索词语或拼音"
-
-msgctxt "MyEntries"
 msgid "Hide"
 msgstr "隐藏"
 
@@ -740,10 +852,6 @@ msgstr "相同触发码下，数值越小越靠前。"
 msgctxt "MyEntries"
 msgid "Lowercase letters, e.g. addr"
 msgstr "使用小写字母，例如 dz"
-
-msgctxt "MyEntries"
-msgid "New"
-msgstr "新建"
 
 msgctxt "MyEntries"
 msgid "New phrase"
@@ -802,14 +910,6 @@ msgid "Save word"
 msgstr "保存词条"
 
 msgctxt "MyEntries"
-msgid "Search"
-msgstr "搜索"
-
-msgctxt "MyEntries"
-msgid "Showing up to 100 per type. Narrow the search to find more."
-msgstr "每类最多显示 100 项，输入关键词可缩小范围。"
-
-msgctxt "MyEntries"
 msgid "Text to insert when you choose this phrase"
 msgstr "输入选中该短语时要插入的文字"
 
@@ -829,10 +929,6 @@ msgctxt "MyEntries"
 msgid "e.g. 组屋"
 msgstr "例如 组屋"
 
-msgctxt "Phrases"
-msgid "Browse"
-msgstr "浏览短语"
-
 msgctxt "Practice"
 msgid "Clear"
 msgstr "清除"
@@ -844,10 +940,6 @@ msgstr "当前为英文输入，可直接试打"
 msgctxt "Practice"
 msgid "Learning is off here"
 msgstr "练习内容不参与学习"
-
-msgctxt "Practice"
-msgid "Pinyin conversion is off"
-msgstr "拼音转换已关闭"
 
 msgctxt "Practice"
 msgid "Pinyin practice"
@@ -870,28 +962,20 @@ msgid "Try your double Pinyin layout"
 msgstr "用当前双拼方案试打"
 
 msgctxt "Practice"
-msgid "Turn on Pinyin conversion below to see candidates."
-msgstr "开启下方拼音转换，即可练习选词。"
+msgid "Browse candidates"
+msgstr "浏览候选"
 
 msgctxt "Practice"
-msgid "Type xinjiapo, then press Space"
-msgstr "输入 xinjiapo，按空格键打出“新加坡”"
+msgid "Select"
+msgstr "选词"
 
 msgctxt "Practice"
-msgid "Use arrow keys to navigate and number keys to select."
-msgstr "方向键移动光标或高亮候选，数字键选词。"
+msgid "Switch input mode"
+msgstr "切换中英文"
 
-msgctxt "Preference"
-msgid "IBus connected"
-msgstr "IBus 已连接"
-
-msgctxt "Preference"
-msgid "IBus offline"
-msgstr "IBus 未连接"
-
-msgctxt "Preference"
-msgid "This switch only controls conversion. Add Quills in System Settings → Keyboard → Input Sources."
-msgstr "开关仅控制拼音转换。请在系统设置 → 键盘 → 输入源中添加并切换到银翎。"
+msgctxt "Practice"
+msgid "Type nihao, then press Space"
+msgstr "试着输入 nihao，再按空格"
 
 msgctxt "PrivacyPage"
 msgid "Keep up to 64 preceding characters in memory until focus changes."
@@ -925,6 +1009,14 @@ msgctxt "PrivacyPage"
 msgid "Use preceding text for suggestions"
 msgstr "根据前文推荐候选"
 
+msgctxt "RankingEditor"
+msgid "Edit ranking"
+msgstr "编辑候选偏好"
+
+msgctxt "RankingEditor"
+msgid "Reset removes this preference."
+msgstr "恢复默认后会移除此偏好。"
+
 msgctxt "Recorder"
 msgid "Not set"
 msgstr "未设置"
@@ -932,6 +1024,26 @@ msgstr "未设置"
 msgctxt "Recorder"
 msgid "Press keys…"
 msgstr "请按下快捷键…"
+
+msgctxt "ResetGroup"
+msgid "Reset basic input"
+msgstr "重置基础输入"
+
+msgctxt "ResetGroup"
+msgid "Reset candidates"
+msgstr "重置候选"
+
+msgctxt "ResetGroup"
+msgid "Reset fuzzy Pinyin"
+msgstr "重置模糊音"
+
+msgctxt "ResetGroup"
+msgid "Reset shortcuts"
+msgstr "重置快捷键"
+
+msgctxt "ResetGroup"
+msgid "Reset typing assistance"
+msgstr "重置智能辅助"
 
 msgctxt "RuleEditor"
 msgid "All keystrokes go to the app. Use the input menu to switch back."
@@ -970,16 +1082,16 @@ msgid "System"
 msgstr "跟随系统"
 
 msgctxt "SettingsWindow"
-msgid "About & updates"
-msgstr "关于与更新"
+msgid "About"
+msgstr "关于"
 
 msgctxt "SettingsWindow"
 msgid "App preferences"
 msgstr "应用偏好"
 
 msgctxt "SettingsWindow"
-msgid "Back to General"
-msgstr "返回常规"
+msgid "Back to {}"
+msgstr "返回{}"
 
 msgctxt "SettingsWindow"
 msgid "Candidates"
@@ -1005,6 +1117,46 @@ msgctxt "SettingsWindow"
 msgid "Quills · Settings"
 msgstr "银翎输入法 · 设置"
 
+msgctxt "SetupGuide"
+msgid "Start typing with Quills"
+msgstr "开始使用银翎"
+
+msgctxt "SetupGuide"
+msgid "Quills is missing from the input source list"
+msgstr "系统还未识别银翎输入法"
+
+msgctxt "SetupGuide"
+msgid "The desktop input service is unavailable"
+msgstr "暂时无法连接系统输入服务"
+
+msgctxt "SetupGuide"
+msgid "In Add Input Source, type Quills. Open the result, add Chinese (Quills), then select it in the top bar."
+msgstr "点「添加输入源」，直接输入 Quills 搜索。展开结果并添加「中文（Quills）」，然后在顶栏切换到银翎。"
+
+msgctxt "SetupGuide"
+msgid "Sign out and back in so your desktop can find the new input method."
+msgstr "请注销后重新登录，让系统识别新安装的输入法。"
+
+msgctxt "SetupGuide"
+msgid "Check that IBus is running, then try again. You can still practice here."
+msgstr "请确认 IBus 已运行后重试。你仍可在这里练习输入。"
+
+msgctxt "SetupGuide"
+msgid "Open Keyboard Settings"
+msgstr "打开键盘设置"
+
+msgctxt "SetupGuide"
+msgid "Check again"
+msgstr "重新检查"
+
+msgctxt "SetupGuide"
+msgid "Hide practice"
+msgstr "收起练习"
+
+msgctxt "SetupGuide"
+msgid "Try here"
+msgstr "先试一试"
+
 msgctxt "Shortcuts"
 msgid "Already used by {}."
 msgstr "此快捷键已用于「{}」。"
@@ -1016,10 +1168,6 @@ msgstr "中英文切换"
 msgctxt "Shortcuts"
 msgid "Chinese / English punctuation"
 msgstr "中英文标点切换"
-
-msgctxt "Shortcuts"
-msgid "Clear"
-msgstr "清除"
 
 msgctxt "Shortcuts"
 msgid "Half / Full width"
@@ -1036,14 +1184,6 @@ msgstr "候选上一页"
 msgctxt "Shortcuts"
 msgid "Private mode"
 msgstr "隐私模式"
-
-msgctxt "Shortcuts"
-msgid "Reset"
-msgstr "恢复默认"
-
-msgctxt "Shortcuts"
-msgid "Select a binding and press the keys. Esc cancels. Page shortcuts work only while composing."
-msgstr "点击键位后按下快捷键，Esc 取消。翻页键仅在组字时生效。"
 
 msgctxt "Shortcuts"
 msgid "Simplified / Traditional"
@@ -1078,10 +1218,6 @@ msgid "Map a short input to a spelling, for example docker → Docker."
 msgstr "为常用名称指定大小写或完整拼写，例如 docker → Docker。"
 
 msgctxt "SpellingEditor"
-msgid "Paused. Turn on the developer dictionary in Extensions to use preferred spellings."
-msgstr "推荐拼写已暂停，请在「扩展词库」中启用开发者词库。"
-
-msgctxt "SpellingEditor"
 msgid "Preferred spelling"
 msgstr "推荐拼写内容"
 
@@ -1096,6 +1232,10 @@ msgstr "移除"
 msgctxt "SpellingEditor"
 msgid "Spelling input"
 msgstr "推荐拼写输入码"
+
+msgctxt "SpellingEditor"
+msgid "Turn on the developer dictionary to use preferred spellings."
+msgstr "开启开发者词库后即可使用首选拼写。"
 
 msgctxt "State"
 msgid "Custom"
@@ -1236,7 +1376,3 @@ msgstr "选择保存位置"
 msgctxt "Transfer"
 msgid "Use UTF-8 TSV with word, reading, weight and note. Preview changes before importing."
 msgstr "支持 UTF-8 编码的 TSV，按词语、拼音、权重、备注分列。先预览，再确认导入。"
-
-msgctxt "Words"
-msgid "Browse"
-msgstr "浏览词库"

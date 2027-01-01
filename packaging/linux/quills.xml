@@ -16,7 +16,7 @@
       <language>zh_CN</language>
       <layout>us</layout>
       <icon>/usr/share/icons/hicolor/scalable/apps/quills.svg</icon>
-      <symbol>Q</symbol>
+      <symbol>翎</symbol>
       <rank>80</rank>
       <setup>/usr/bin/quills settings</setup>
     </engine>

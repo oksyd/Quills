@@ -1,0 +1,63 @@
+import { EntryRow, State } from "common.slint";
+
+export enum EntryChange { word, phrase, ranking, remove }
+
+export struct EntryDraft {
+    entry: EntryRow, original: EntryRow, editing: bool, busy: bool, query: string, error: string,
+}
+
+// Each personal section owns its query and editor for the lifetime of the window.
+// The views may be destroyed and rebuilt while a write is in flight.
+export global Dictionary {
+    in-out property <int> tab;
+    in-out property <EntryDraft> current;
+    private property <EntryDraft> words;
+    private property <EntryDraft> phrases;
+    in-out property <[EntryRow]> results;
+    in-out property <bool> searching;
+    in-out property <bool> truncated;
+    in-out property <string> search-error;
+    in-out property <int> search-generation;
+    callback search();
+    callback write(EntryChange);
+
+    public function draft(index: int) -> EntryDraft {
+        return index == self.tab ? self.current : index == 0 ? self.words : self.phrases;
+    }
+
+    public function restore(index: int, draft: EntryDraft) {
+        if index == self.tab { self.current = draft; }
+        else if index == 0 { self.words = draft; }
+        else { self.phrases = draft; }
+    }
+
+    public function clear-search() {
+        self.search-generation += 1;
+        self.truncated = false; self.searching = false; self.search-error = ""; self.results = [];
+    }
+
+    public function select(index: int) {
+        if self.tab == index { return; }
+        State.file = ""; State.domain = ""; State.file-preview = ""; State.confirm = "";
+        State.overwrite = false; State.notice = "";
+        self.clear-search();
+        if self.tab == 0 { self.words = self.current; }
+        if self.tab == 1 { self.phrases = self.current; }
+        self.tab = index;
+        if index < 2 { self.current = index == 0 ? self.words : self.phrases; }
+    }
+
+    public function edit(item: EntryRow) {
+        if self.current.editing || self.tab >= 2 { return; }
+        State.notice = ""; State.confirm = "";
+        self.clear-search();
+        self.current = { entry: item, editing: true, query: self.current.query };
+        if item.input == "" { self.current.entry.scheme = State.scheme; }
+        self.current.original = self.current.entry;
+    }
+
+    public function cancel() {
+        State.confirm = "";
+        if !self.current.busy { self.current = { query: self.current.query }; }
+    }
+}

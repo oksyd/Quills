@@ -178,11 +178,16 @@ impl Session {
     pub fn private(&self) -> bool {
         self.sensitive || self.private_field || self.manual_privacy || self.snapshot.config.privacy
     }
+    pub fn input_enabled(&self) -> bool {
+        self.snapshot.config.enabled
+            && self.snapshot.resources.is_some()
+            && !self.sensitive
+            && self.mode != Mode::Bypass
+    }
     pub fn accepts_context(&self) -> bool {
         self.focused
             && !self.private()
-            && self.snapshot.config.enabled
-            && self.snapshot.resources.is_some()
+            && self.input_enabled()
             && self.snapshot.config.surrounding
             && self.mode == Mode::Chinese
     }
@@ -388,12 +393,7 @@ impl Session {
 
     pub fn handle(&mut self, key: Key, mods: u8, millis: u64, snapshot: &Snapshot) -> Action {
         self.update(snapshot);
-        if self.sensitive
-            || !self.focused
-            || self.snapshot.resources.is_none()
-            || self.mode == Mode::Bypass
-            || !self.snapshot.config.enabled
-        {
+        if !self.focused || !self.input_enabled() {
             return Action::default();
         }
         let now = millis / 1000;

@@ -1,37 +1,51 @@
 import { ScrollView } from "std-widgets.slint";
-import { EntryRow, AppRow, ConflictRow, DomainRow, State, Action } from "components/common.slint";
+import { EntryRow, AppRow, Chevron, ConflictRow, Direction, DomainRow, InputGroup, SourceIssue, State, Action } from "components/common.slint";
 import { Header } from "components/header.slint";
 import { Footer } from "components/footer.slint";
 import { GeneralPage } from "pages/general.slint";
 import { Keyboard } from "components/keyboard.slint";
-import { InputPage } from "pages/typing.slint";
-import { CandidatePage } from "pages/input.slint";
+import { InputPage } from "pages/input.slint";
 import { DictionaryPage } from "pages/dictionary.slint";
-import { AppsPage, PrivacyPage, Preferences, AppOption } from "pages/preferences.slint";
-import { AboutPage } from "pages/data.slint";
-export { EntryRow, AppRow, ConflictRow, DomainRow, State, Keyboard, Preferences, AppOption }
+import { PrivacyPage } from "pages/data.slint";
+import { AppsPage, Preferences, AppOption } from "pages/preferences.slint";
+import { AboutPage } from "pages/about.slint";
+import { Dictionary, EntryDraft, EntryChange } from "components/entries.slint";
+export { EntryRow, EntryDraft, EntryChange, Dictionary, AppRow, ConflictRow, DomainRow, InputGroup, SourceIssue, State, Keyboard, Preferences, AppOption }
 
 export component SettingsWindow inherits Window {
     title: @tr("Quills · Settings");
     icon: @image-url("../../resources/icons/quills.svg");
-    preferred-width: 952px; preferred-height: 758px;
-    min-width: 880px; min-height: 640px;
+    preferred-width: 920px; preferred-height: 684px;
+    min-width: 680px; min-height: 480px;
     no-frame: true;
     resize-border-width: self.maximized ? 0px : 6px;
     background: transparent;
     default-font-size: 14px;
     default-font-family: "Noto Sans CJK SC";
 
-    private property <length> gutter: max(39px, (self.width - 1024px) / 2);
+    private property <bool> compact: self.height < 640px;
+    private property <length> gutter: self.width < 760px ? 20px : max(39px, (self.width - 960px) / 2);
     private property <[string]> labels: [
         @tr("General"), @tr("Input"), @tr("Candidates"),
-        @tr("Dictionaries"), @tr("App preferences"), @tr("Privacy & sync"), @tr("About & updates")
+        @tr("Dictionaries"), @tr("App preferences"), @tr("Privacy & sync"), @tr("About")
     ];
+    private property <int> active-tab: State.page == 4 ? 1 : State.page == 5 ? 3 : State.page;
+    // Keep the viewport and expanded sections together for this window only.
+    private property <[length]> offsets: [0px, 0px, 0px, 0px, 0px, 0px, 0px];
+    private property <bool> fuzzy-open;
+    private property <bool> shortcuts-open;
+    private property <int> current-page: State.page;
+
+    // The outgoing page's height is still in effect during select-page().
+    changed current-page => {
+        scroller.content-y = clamp(root.offsets[root.current-page], min(0px, scroller.height - scroller.content-height), 0px);
+    }
 
     function select-page(index: int) {
-        if State.page != index { State.notice = ""; }
+        if State.page == index { return; }
+        root.offsets[State.page] = scroller.content-y;
+        State.notice = "";
         State.page = index;
-        scroller.content-y = 0px;
     }
     Rectangle {
         background: State.bg;
@@ -40,7 +54,8 @@ export component SettingsWindow inherits Window {
         border-color: State.line;
     }
     header := Header {
-        y: 0px; labels: root.labels;
+        y: 0px; labels: root.labels; compact: root.compact;
+        active-tab: root.active-tab;
         maximized: root.maximized;
         navigate(i) => { root.select-page(i); }
         toggle-maximize => { root.maximized = !root.maximized; }
@@ -50,23 +65,23 @@ export component SettingsWindow inherits Window {
         y: header.height;
         height: root.height - header.height - footer.height;
         horizontal-scrollbar-policy: always-off;
-        VerticalLayout {
-            padding-top: 9px; padding-bottom: 12px;
+        // Lay out rows at their natural height even when the page needs scrolling.
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: root.width;
+            padding-top: root.compact ? 6px : 9px;
+            padding-bottom: root.compact ? 6px : 12px;
             padding-left: root.gutter; padding-right: root.gutter;
             spacing: 14px; alignment: start;
-            if State.page >= 4: HorizontalLayout {
+            if State.page != root.active-tab: HorizontalLayout {
                 spacing: 14px; alignment: start;
                 Action {
-                    width: State.en ? 98px : 78px; height: 36px;
-                    label: @tr("Back to General");
-                    activate => { root.select-page(0); }
-                    Image {
-                        x: 1px; width: 24px; height: 24px;
-                        source: @image-url("icons/down.svg"); transform-rotation: 90deg;
-                        colorize: State.muted; accessible-role: none;
-                    }
-                    Text {
-                        x: 27px; text: root.labels[0]; color: State.muted;
+                    width: back-label.preferred-width + 38px; height: 36px;
+                    label: @tr("Back to {}", root.labels[root.active-tab]);
+                    activate => { root.select-page(root.active-tab); }
+                    Chevron { x: 1px; direction: Direction.left; }
+                    back-label := Text {
+                        x: 27px; text: root.labels[root.active-tab]; color: State.muted;
                         font-size: 16px; vertical-alignment: center; accessible-role: none;
                     }
                 }
@@ -75,20 +90,25 @@ export component SettingsWindow inherits Window {
                     font-size: 20px; font-weight: 600; vertical-alignment: center;
                 }
             }
-            if State.page == 0: GeneralPage {
-                row-height: clamp(floor((scroller.height - 293px) / 5px) * 1px, 46px, 70px);
-                labels: root.labels;
-                navigate(i) => { root.select-page(i); }
+            if State.page == 0: GeneralPage { compact: root.compact; }
+            if State.page == 1: InputPage {
+                candidates-label: root.labels[2];
+                apps-label: root.labels[4];
+                fuzzy-open <=> root.fuzzy-open;
+                shortcuts-open <=> root.shortcuts-open;
+                open-apps => { root.select-page(4); }
             }
-            if State.page == 1: InputPage {}
-            if State.page == 2: CandidatePage {}
-            if State.page == 3: DictionaryPage {}
+            if State.page == 3: DictionaryPage {
+                privacy-label: root.labels[5];
+                open-privacy => { root.select-page(5); }
+            }
             if State.page == 4: AppsPage {}
             if State.page == 5: PrivacyPage {}
             if State.page == 6: AboutPage {}
         }
     }
     footer := Footer {
+        compact: root.compact;
         x: root.gutter; y: root.height - self.height;
         width: root.width - self.x * 2;
     }

@@ -1,4 +1,5 @@
 //! Public stable releases only. Never use a URL supplied by release metadata.
+use super::{AppPaths, Progress, proxy};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderValue, StatusCode, header};
@@ -10,7 +11,7 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path, process::Command, time::Duration};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 const RELEASES: &str = "/repos/oksyd/Quills/releases";
@@ -18,7 +19,7 @@ const MAX_PACKAGE: usize = 256 * 1024 * 1024;
 const SIGNING_KEY: Option<&str> = option_env!("QUILLS_UPDATE_PUBLIC_KEY");
 
 #[derive(Deserialize)]
-struct Release {
+pub(super) struct Release {
     tag_name: String,
     draft: bool,
     prerelease: bool,
@@ -52,6 +53,31 @@ impl Release {
     fn version(&self) -> Result<Version> {
         ensure!(!self.draft && !self.prerelease);
         stable(&self.tag_name)
+    }
+
+    pub(super) async fn prepare(
+        &self,
+        client: &Client,
+        dir: &Path,
+        version: &Version,
+        download: bool,
+        progress: &impl Fn(Progress),
+    ) -> Result<()> {
+        let deb = self.package(version)?;
+        if let Some(key) = SIGNING_KEY {
+            let signature = self.asset("SHA256SUMS.sig")?;
+            ensure!(signature.size == 64);
+            let bytes = signature
+                .stream(client)
+                .await?
+                .into_bytes_limited(64)
+                .await?;
+            deb.verify_signature(key, &bytes)?;
+        }
+        if download {
+            deb.download(client, dir, version, progress).await?;
+        }
+        Ok(())
     }
 }
 
@@ -146,16 +172,43 @@ impl Asset {
         Ok(())
     }
 
-    async fn download(&self, client: &Client, dir: &Path, version: &Version) -> Result<()> {
+    async fn download(
+        &self,
+        client: &Client,
+        dir: &Path,
+        version: &Version,
+        progress: &impl Fn(Progress),
+    ) -> Result<()> {
         let path = dir.join(&self.name);
-        if self.verify_file(&path, version).is_ok() {
-            return Ok(());
+        if path.is_file() {
+            progress(Progress::Verifying);
+            if self.verify_file(&path, version).is_ok() {
+                return Ok(());
+            }
         }
         let tmp = tempfile::NamedTempFile::new_in(dir)?;
         let mut out = tokio::fs::File::from_std(tmp.reopen()?);
+        progress(Progress::Downloading(0));
         let mut body = self.stream(client).await?.take(self.size as u64 + 1);
-        let count = tokio::io::copy(&mut body, &mut out).await?;
-        ensure!(count == self.size as u64);
+        let mut buffer = vec![0; 64 * 1024];
+        let mut count = 0;
+        loop {
+            let n = body.read(&mut buffer).await?;
+            if n == 0 {
+                break;
+            }
+            ensure!(count + n <= self.size);
+            out.write_all(&buffer[..n]).await?;
+            let previous = count * 100 / self.size;
+            count += n;
+            let percent = count * 100 / self.size;
+            if previous != percent {
+                progress(Progress::Downloading(percent as u8));
+            }
+        }
+        ensure!(count == self.size);
+        progress(Progress::Verifying);
+        out.flush().await?;
         out.sync_all().await?;
         self.verify_file(tmp.path(), version)?;
         tmp.persist(path)?;
@@ -163,11 +216,8 @@ impl Asset {
     }
 }
 
-pub(super) async fn latest(
-    dir: &Path,
-    download: impl FnOnce(&Version) -> bool,
-) -> Result<Option<Version>> {
-    let client = Client::builder("https://api.github.com")
+pub(super) fn client(paths: &AppPaths) -> Result<Client> {
+    let builder = Client::builder("https://api.github.com")
         .tls_root_store(TlsRootStore::System)
         .default_header(
             header::USER_AGENT,
@@ -178,8 +228,11 @@ pub(super) async fn latest(
         .default_status_policy(StatusPolicy::Response)
         .connect_timeout(Duration::from_secs(10))
         .request_timeout(Duration::from_secs(30))
-        .total_timeout(Some(Duration::from_secs(300)))
-        .build()?;
+        .total_timeout(Some(Duration::from_secs(300)));
+    Ok(proxy::configure(builder, paths)?.build()?)
+}
+
+pub(super) async fn lookup(client: &Client) -> Result<Option<(Version, Release)>> {
     let response = client
         .get(format!("{RELEASES}/latest"))
         .header(
@@ -194,24 +247,7 @@ pub(super) async fn latest(
     ensure!(response.status() == StatusCode::OK);
     let release: Release =
         serde_json::from_slice(&response.into_bytes_limited(1024 * 1024).await?)?;
-    let version = release.version()?;
-    if version > super::current() {
-        let deb = release.package(&version)?;
-        if let Some(key) = SIGNING_KEY {
-            let signature = release.asset("SHA256SUMS.sig")?;
-            ensure!(signature.size == 64);
-            let bytes = signature
-                .stream(&client)
-                .await?
-                .into_bytes_limited(64)
-                .await?;
-            deb.verify_signature(key, &bytes)?;
-        }
-        if download(&version) {
-            deb.download(&client, dir, &version).await?;
-        }
-    }
-    Ok(Some(version))
+    Ok(Some((release.version()?, release)))
 }
 
 #[cfg(test)]

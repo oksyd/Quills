@@ -11,6 +11,10 @@ use x11rb::{
 };
 
 pub(super) fn xvfb(root: &Path) -> Result<(Process, String)> {
+    display_server(root, "1120x900x24")
+}
+
+pub(super) fn display_server(root: &Path, resolution: &str) -> Result<(Process, String)> {
     let mut server = Process(
         isolated("Xvfb", root)
             .args([
@@ -20,7 +24,7 @@ pub(super) fn xvfb(root: &Path) -> Result<(Process, String)> {
                 "tcp",
                 "-screen",
                 "0",
-                "1120x900x24",
+                resolution,
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::from(fs::File::create(root.join("xvfb.log"))?))
@@ -150,13 +154,13 @@ async fn measure_panel() -> Result<()> {
 }
 
 /// Identify a mapped top-level settings window on our otherwise empty
-/// display. The minimum window size is 880 x 640 logical pixels.
+/// display. The minimum window size is 680 x 480 logical pixels.
 pub(super) fn settings_windows(x: &RustConnection, root: u32) -> Result<Vec<u32>> {
     let mut windows = vec![];
     for win in x.query_tree(root)?.reply()?.children {
         if let Ok(geom) = x.get_geometry(win)?.reply()
-            && geom.width >= 880
-            && geom.height >= 640
+            && geom.width >= 680
+            && geom.height >= 480
             && x.get_window_attributes(win)?.reply()?.map_state == MapState::VIEWABLE
         {
             windows.push(win);
@@ -234,7 +238,8 @@ async fn measure_settings() -> Result<()> {
     .await??;
     assert!(settings_windows(&x, root)?.is_empty());
     let saved: toml::Table = toml::from_str(&fs::read_to_string(&state)?)?;
-    assert_eq!(saved["page"].as_integer(), Some(2));
+    // The legacy Candidates page (2) now opens and saves as Input (1).
+    assert_eq!(saved["page"].as_integer(), Some(1));
     assert_eq!(saved["width"].as_integer(), Some(1024));
     assert_eq!(saved["height"].as_integer(), Some(750));
     measure_signal(&rig, 500, "IBus lookup after closing settings").await?;

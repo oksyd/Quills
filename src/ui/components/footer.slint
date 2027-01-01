@@ -1,19 +1,39 @@
 import { Button } from "std-widgets.slint";
-import { State, Line, Action } from "common.slint";
+import { State, Line, Action, InputGroup } from "common.slint";
+import { Dictionary } from "entries.slint";
 
-// Keep the page still during normal, asynchronous saves.
 export component Footer inherits Rectangle {
+    in property <bool> compact;
     private property <bool> error: State.save-failed;
-    height: error ? 72px : (State.page == 6 && State.notice == "" ? 0px : 48px);
+    private property <bool> resettable: State.page != 1 && State.page != 6 && (State.page != 3 || Dictionary.tab == 2);
+    private property <bool> reset: State.confirm == "reset";
+    private property <bool> discard: State.confirm == "discard-drafts";
+    private property <string> input-question:
+        State.reset-group == InputGroup.basics ? @tr("Reset basic input and remove custom key mappings?") :
+        State.reset-group == InputGroup.candidates ? @tr("Reset candidate count and layout?") :
+        State.reset-group == InputGroup.assistance ? @tr("Reset typing assistance, including smart ranking?") :
+        State.reset-group == InputGroup.fuzzy ? @tr("Clear all fuzzy Pinyin pairs?") :
+        @tr("Restore the default shortcuts?");
+    private property <string> question:
+        discard ? @tr("Discard unsaved dictionary edits and close?") :
+        State.page == 1 ? root.input-question :
+        State.page == 3 ? @tr("Reset extension settings? Custom spellings will be removed.") :
+        State.page == 4 ? @tr("Reset application settings and remove all app rules?") :
+        State.page == 5 ? @tr("Reset privacy settings and disconnect sync?") :
+        @tr("Reset settings on this page?");
+
+    // Keep the layout still during normal, asynchronous saves.
+    height: error ? 72px : reset || discard ? 56px :
+        resettable || State.notice != "" ? (compact ? 42px : 48px) : 0px;
     visible: self.height > 0px;
-    Line { y: 0px; }
+    if root.error || root.reset || root.discard || State.notice != "": Line { y: 0px; }
     HorizontalLayout {
         cross-axis-alignment: center; spacing: 12px;
-        padding-left: 18px; padding-right: 18px;
-        if State.page != 6 && !root.error: Action {
+        padding-left: 12px; padding-right: 12px;
+        if root.resettable && !root.error && !root.reset && !root.discard: Action {
             width: 144px; height: 34px;
             label: @tr("Reset page");
-            activate => { State.action("reset"); }
+            activate => { State.notice = ""; State.confirm = "reset"; }
             Image {
                 x: 7px; width: 18px; height: 18px;
                 source: @image-url("../icons/reset.svg"); colorize: State.muted;
@@ -25,13 +45,20 @@ export component Footer inherits Rectangle {
             }
         }
         Text {
-            text: root.error ? State.save-error : State.notice != "" ? State.notice :
-                State.saving ? @tr("Saving…") :
-                @tr("Changes save automatically");
+            text: root.error ? State.save-error : root.reset || root.discard ? root.question :
+                State.notice != "" ? State.notice : State.saving ? @tr("Saving…") : "";
             horizontal-stretch: 1; min-width: 0px;
             font-size: 13px; color: root.error ? (State.dark ? #ffbc9d : #a3391a) : State.muted;
-            horizontal-alignment: right;
+            horizontal-alignment: root.reset || root.discard ? left : right;
             wrap: word-wrap; overflow: elide; vertical-alignment: center;
+        }
+        if !root.error && (root.reset || root.discard): Button {
+            text: root.discard ? @tr("Keep editing") : @tr("Cancel");
+            clicked => { State.confirm = ""; }
+        }
+        if !root.error && (root.reset || root.discard): Button {
+            text: root.discard ? @tr("Discard and close") : @tr("Confirm reset");
+            clicked => { State.action(root.discard ? "discard-drafts" : "reset"); }
         }
         if root.error: Button {
             text: @tr("Retry"); clicked => { State.action("autosave"); }

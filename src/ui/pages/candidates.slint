@@ -1,0 +1,74 @@
+import { SpinBox } from "std-widgets.slint";
+import { Setting, Help, Line, Segments, State } from "../components/common.slint";
+
+// This diagram demonstrates layout only. The live practice area remains
+// independent of the host panel and uses real candidates.
+component CandidateExample inherits Rectangle {
+    private property <[string]> words: ["你", "尼", "泥", "拟", "逆", "腻", "妮", "倪", "匿"];
+    private property <length> cell-width: State.vertical ? 84px
+        : min(60px, (self.width - 36px) / max(1, State.count));
+    private property <length> row-height: State.vertical ? 28px : 35px;
+    height: popup.y + popup.height + (State.vertical ? 12px : 20px);
+    background: State.dark ? #191e27 : #f5f7fa;
+    border-radius: 10px;
+    HorizontalLayout {
+        x: 18px; y: 12px; height: 24px; width: parent.width - 36px;
+        cross-axis-alignment: center;
+        Text {
+            text: State.layout == 0 ? @tr("System layout · example") : @tr("Candidate preview");
+            font-weight: 600; color: State.muted; horizontal-stretch: 1;
+        }
+        Help { text: @tr("Number keys select a candidate."); }
+    }
+    Text {
+        text: "ni"; x: popup.x; y: State.vertical ? 9px : 35px; height: 24px; width: self.preferred-width;
+        color: State.ink; font-size: 16px;
+    }
+    popup := Rectangle {
+        x: (parent.width - self.width) / 2; y: State.vertical ? 37px : 63px;
+        width: 12px + root.cell-width * (State.vertical ? 1 : State.count);
+        height: 12px + root.row-height * (State.vertical ? State.count : 1);
+        background: State.dark ? State.surface : #fcfdff;
+        border-color: State.dark ? #414d5e : #dce1e8;
+        border-width: 1px; border-radius: 12px;
+        drop-shadow-blur: 6px; drop-shadow-offset-y: 2px; drop-shadow-color: #0f18261a;
+        for word[i] in root.words: Rectangle {
+            visible: i < State.count;
+            x: 6px + (State.vertical ? 0px : i * root.cell-width);
+            y: 6px + (State.vertical ? i * root.row-height : 0px);
+            width: root.cell-width; height: root.row-height;
+            background: i == 0 ? (State.dark ? #bdcbde : #d6dfeb) : transparent;
+            border-radius: 7px;
+            HorizontalLayout {
+                alignment: center; cross-axis-alignment: center; spacing: 6px;
+                Text {
+                    text: (i + 1) + "."; font-size: 13.5px;
+                    color: i == 0 ? (State.dark ? #33455a : #40536b) : State.muted;
+                }
+                Text {
+                    text: word; font-size: 15px;
+                    color: i == 0 ? (State.dark ? #131e2d : #162334) : State.ink;
+                }
+            }
+        }
+    }
+}
+
+export component CandidateSettings inherits VerticalLayout {
+    spacing: 8px;
+    Setting {
+        label: @tr("Candidates per page");
+        SpinBox { width: 120px; minimum: 3; maximum: 9; value <=> State.count; accessible-label: parent.label; }
+    }
+    Line {}
+    Setting {
+        label: @tr("Layout");
+        caption: @tr("Your desktop controls the appearance and may override this layout.");
+        Segments {
+            first: @tr("Horizontal");
+            second: @tr("Vertical");
+            allow-system: true; choice <=> State.layout;
+        }
+    }
+    CandidateExample {}
+}

@@ -1,0 +1,102 @@
+import { Button, TextEdit, LineEdit, Spinner } from "std-widgets.slint";
+import { Card, PowerSwitch, Setting, Help, Section, Line, State } from "../components/common.slint";
+
+export component AboutPage inherits VerticalLayout {
+    spacing: 16px;
+    private property <bool> report;
+    private property <bool> licenses;
+    private property <bool> can-check: !State.update-busy && State.proxy-error == "";
+    Card {
+        HorizontalLayout {
+            cross-axis-alignment: center; spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Section { text: "Quills " + State.version; }
+                Help {
+                    text: State.update-status;
+                    accessible-live-region: polite;
+                }
+            }
+            if State.update-busy: Spinner { indeterminate: true; width: 20px; height: 20px; }
+            Button {
+                text: @tr("Check for updates");
+                enabled: root.can-check;
+                clicked => { State.action("update-check"); }
+            }
+            if State.update-available: Button {
+                text: @tr("Install {}", State.update-version);
+                primary: true;
+                enabled: root.can-check;
+                clicked => { State.action("update-install"); }
+            }
+        }
+        Line {}
+        Setting {
+            label: @tr("Automatic updates");
+            caption: State.update-supported
+                ? @tr("Check daily and download stable releases. You confirm installation.")
+                : @tr("Preview builds can check versions. Install the DEB for automatic updates.");
+            PowerSwitch {
+                label: parent.label;
+                enabled: State.update-supported && !State.update-busy && (State.update-enabled || root.can-check);
+                checked: State.update-enabled;
+                activate => { State.action(State.update-enabled ? "update-off" : "update-on"); }
+            }
+        }
+        Line {}
+        Setting {
+            label: @tr("HTTP proxy");
+            caption: @tr("For update checks and downloads only.");
+            LineEdit {
+                width: 256px;
+                enabled: !State.update-busy;
+                accessible-label: parent.label;
+                placeholder-text: self.has-focus ? "http://host:port" : @tr("Use environment settings");
+                text <=> State.update-proxy;
+                edited(value) => { State.proxy-dirty = true; State.proxy-error = ""; }
+                accepted(value) => { State.action("update-proxy-save"); }
+                changed has-focus => {
+                    if !self.has-focus && State.proxy-dirty { State.action("update-proxy-save"); }
+                }
+            }
+        }
+        if State.proxy-error != "": Help {
+            text: State.proxy-error;
+            color: State.dark ? #ffbc9d : #a3391a;
+            accessible-live-region: polite;
+        }
+    }
+    Card {
+        Section { text: @tr("Input source"); }
+        Help { text: @tr("Add and select Quills in Settings → Keyboard → Input Sources. Sign in again if it is missing."); }
+        HorizontalLayout {
+            alignment: start; spacing: 12px;
+            Button {
+                text: root.report ? @tr("Hide diagnostics") : @tr("Diagnostics");
+                clicked => { root.report = !root.report; if root.report { State.action("doctor"); } }
+            }
+            if root.report: Button { text: @tr("Refresh"); clicked => {State.action("doctor");} }
+        }
+        if root.report: VerticalLayout {
+            spacing: 10px;
+            if State.status != "": Help { text: State.status; }
+            TextEdit {text: State.diagnostic; read-only: true; height: 190px; accessible-label: @tr("Diagnostic report");}
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit { text <=> State.file; placeholder-text: @tr("Report destination"); accessible-label: self.placeholder-text; }
+                Button { text: @tr("Choose file"); clicked => { State.action("browse-diagnostic"); } }
+                Button { text: @tr("Export"); clicked => {State.action("diagnostic");} }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: root.licenses ? @tr("Hide credits") : @tr("Data sources and licenses");
+            clicked => { root.licenses = !root.licenses; }
+        }
+    }
+    if root.licenses: Help {
+        text: "CC-CEDICT · CC BY-SA 4.0    /    Tatoeba · CC BY 2.0 FR    /    Wikimedia · CC BY 4.0, CC BY-SA 4.0";
+    }
+}

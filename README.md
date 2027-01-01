@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/oksyd/Quills/releases/latest">Download</a> ·
-  <a href="packaging/linux/manual.md">User guide</a> ·
+  <a href="#quick-start">Quick start</a> ·
   <a href="resources/NOTICE.md">Data and credits</a>
 </p>
 
@@ -29,11 +29,38 @@ Choose full or double Pinyin. Mix initials and English terms in the same line. Q
 
 ## Quick start
 
-1. Download the amd64 DEB and `SHA256SUMS` from the [same release](https://github.com/oksyd/Quills/releases/latest). In the download directory, replace the example version with yours.
+1. Download the amd64 DEB and `SHA256SUMS` from the [same release](https://github.com/oksyd/Quills/releases/latest) into an empty directory. Run this command there.
 
    ```bash
-   sha256sum --check SHA256SUMS && sudo apt install ./quills_0.1.9_amd64.deb
+   sha256sum --check SHA256SUMS && sudo apt install ./quills_*_amd64.deb
    ```
 
-2. In **Settings → Keyboard → Input Sources**, add **Quills** under Chinese and select it from the desktop input menu.
-3. Type `nihao` and press **Space** to enter 你好. Run `quills settings` to customise input or change the display language.
+2. In **Settings → Keyboard → Add Input Source**, search for `Quills`. Open the matching group, add **Chinese (Quills)** and select it from the top bar.
+3. Type `nihao` and press **Space** to enter 你好. Run `quills settings` to practise typing, change shortcuts or manage dictionaries.
+
+## Typing
+
+Tap **Shift** with no pending input to switch between Chinese (**翎**) and English (**英**). In full Pinyin, use `v` for ü and an apostrophe to separate syllables.
+
+| Key | Action |
+| --- | --- |
+| Space or a displayed number | Select the highlighted or numbered candidate |
+| ↑ / ↓ | Move the highlight |
+| Page Up / Page Down | Change candidate pages |
+| Enter / Esc | Insert the original keystrokes or cancel |
+
+## GNOME Shell
+
+The DEB includes an optional GNOME Shell 50 extension for a silver highlight and compact candidate spacing. Sign out and back in, then run `gnome-extensions enable quills@oksyd.github.io`. Replace `enable` with `disable` to restore the default style.
+
+## Updates
+
+Open **About → Check for updates** to check GitHub Releases. The installed app can download stable updates daily and asks before installation. Preview builds can only check versions manually.
+
+For updates through an HTTP proxy, enter `host:port` or `http://host:port` without credentials in **About → HTTP proxy**. Leave it blank to use the proxy environment variables.
+
+## Troubleshooting
+
+- **Quills is missing.** Sign out and back in, then search for it again under **Add Input Source**.
+- **Only English appears.** Select Quills, switch to **翎** and check **General → Pinyin conversion**.
+- **Still stuck?** Open **About → Diagnostics** or run `quills doctor`. Use `quills --help` for CLI commands.

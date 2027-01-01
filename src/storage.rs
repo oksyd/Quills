@@ -125,6 +125,16 @@ pub enum Scope {
     Config,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchSection {
+    Words,
+    Phrases,
+}
+
+impl SearchSection {
+    pub const PAGE_SIZE: usize = 100;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
     Status,
@@ -133,6 +143,8 @@ pub enum Request {
     List,
     Search {
         query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<SearchSection>,
     },
     Save(Record),
     Delete {
@@ -210,6 +222,58 @@ mod tests {
     use super::*;
     use crate::{engine::learning::Stat, i18n::with_english, paths};
     use std::{collections::HashMap, fs};
+
+    #[test]
+    fn settings_search_limits_only_the_selected_section() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Database::open(&paths::fixture(dir.path()))?;
+        let tx = db.conn.transaction()?;
+        for n in 0..105 {
+            tx.execute(
+                "INSERT INTO user_words VALUES (?1, '词'||?1, 'ci', 1000, '')",
+                [n],
+            )?;
+            tx.execute(
+                "INSERT INTO user_phrases VALUES (?1, 'zi', '字'||?1, 0)",
+                [n],
+            )?;
+            tx.execute(
+                "INSERT INTO candidate_prefs VALUES ('full', 'zi'||?1, ?2, ?3)",
+                rusqlite::params![n, "字\tzi", serde_json::to_string(&Preference::Demote)?],
+            )?;
+        }
+        tx.commit()?;
+        let config = Config::default();
+        let legacy = r#"{"Search":{"query":""}}"#;
+        let request: Request = serde_json::from_str(legacy)?;
+        assert_eq!(serde_json::to_string(&request)?, legacy);
+        let all: Rows = db.execute(request, &config)?.data()?;
+        assert_eq!(
+            (all.words.len(), all.phrases.len(), all.preferences.len()),
+            (105, 105, 105)
+        );
+        let mut search = |section, query: &str| -> Result<Rows> {
+            let request = Request::Search {
+                query: query.into(),
+                section: Some(section),
+            };
+            db.execute(request, &config)?.data()
+        };
+        let words = search(SearchSection::Words, "")?;
+        assert_eq!((words.words.len(), words.preferences.len()), (50, 51));
+        assert!(words.phrases.is_empty());
+        let phrases = search(SearchSection::Phrases, "")?;
+        assert_eq!(phrases.phrases.len(), 101);
+        assert!(phrases.words.is_empty() && phrases.preferences.is_empty());
+        let words_only = search(SearchSection::Words, "词")?;
+        assert_eq!(words_only.words.len(), 101);
+        assert!(words_only.preferences.is_empty());
+        let ranking = search(SearchSection::Words, "zi100")?;
+        assert_eq!(ranking.preferences.len(), 1);
+        assert!(ranking.words.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn workflow() -> Result<()> {
         let dir = tempfile::tempdir()?;

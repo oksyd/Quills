@@ -1,9 +1,197 @@
 //! Models for the dictionary editors. Keep display labels separate from the
 //! values that go into the service request or the user's configuration.
-use super::{Config, DomainRow, EntryRow, Reply, State};
-use anyhow::{Result, ensure};
-use slint::{Model, ModelRc, VecModel};
-use std::{collections::BTreeMap, path::Path};
+use super::{
+    Config, Dictionary, DomainRow, EntryChange, EntryDraft, EntryRow, Reply, SettingsWindow, State,
+    Ui, preferences, scheme,
+};
+use crate::{
+    engine::{
+        learning::{Preference, word_key},
+        pinyin,
+    },
+    storage::{Phrase, Pref, Record, Request, Rows, Word},
+};
+use anyhow::{Context, Result, ensure};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::{collections::BTreeMap, path::Path, rc::Rc};
+
+pub(super) fn install(window: &SettingsWindow, ui: Rc<Ui>) {
+    let dictionary = window.global::<Dictionary>();
+    let controller = ui.clone();
+    dictionary.on_search(move || {
+        if let Some(window) = controller.window.upgrade() {
+            search(&controller, &window.global::<Dictionary>());
+        }
+    });
+    dictionary.on_write(move |change| {
+        let Some(window) = ui.window.upgrade() else {
+            return;
+        };
+        let d = window.global::<Dictionary>();
+        let tab = d.get_tab();
+        let mut draft = d.get_current();
+        if tab >= 2 || !draft.editing || draft.busy {
+            return;
+        }
+        let request = match entry_request(&draft.entry, change) {
+            Ok(request) => request,
+            Err(error) => {
+                draft.error = error.to_string().into();
+                d.set_current(draft);
+                return;
+            }
+        };
+        window.global::<State>().set_notice("".into());
+        window.global::<State>().set_confirm("".into());
+        let entry = draft.entry.clone();
+        draft.error = Default::default();
+        draft.busy = true;
+        d.set_current(draft);
+        let close = change != EntryChange::Ranking || entry.key.starts_with("c:");
+        // Each tab allows one outstanding mutation. Resolve it against the
+        // original editor even if the user navigates to another tab or page.
+        ui.request(request, move |window, reply| {
+            let d = window.global::<Dictionary>();
+            let mut draft = d.invoke_draft(tab);
+            if !finish_write(&mut draft, &entry, close, &reply) {
+                return;
+            }
+            d.invoke_restore(tab, draft);
+            let s = window.global::<State>();
+            if d.get_tab() == tab
+                && s.get_page() == 3
+                && let Ok(reply) = reply
+            {
+                s.set_notice(reply.message.into());
+            }
+        });
+    });
+}
+
+fn finish_write(
+    draft: &mut EntryDraft,
+    submitted: &EntryRow,
+    close: bool,
+    reply: &Result<Reply>,
+) -> bool {
+    if !draft.editing || !draft.busy || draft.entry != *submitted {
+        return false;
+    }
+    draft.busy = false;
+    match reply {
+        Err(error) => draft.error = error.to_string().into(),
+        Ok(_) if close => {
+            *draft = EntryDraft {
+                query: draft.query.clone(),
+                ..Default::default()
+            };
+        }
+        Ok(_) => {
+            // Applying a ranking leaves the word open, including any edits
+            // that weren't part of the ranking request.
+            draft.original.input = submitted.input.clone();
+            draft.original.scheme = submitted.scheme;
+            draft.original.preference = submitted.preference;
+            draft.error = Default::default();
+        }
+    }
+    true
+}
+
+fn entry_request(entry: &EntryRow, action: EntryChange) -> Result<Request> {
+    // UI creation is insert-only. An empty ID requests a CLI upsert, which
+    // would overwrite an existing word's weight and note without review.
+    let id = |prefix| {
+        if entry.key.is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            entry.key.trim_start_matches(prefix).to_owned()
+        }
+    };
+    let weight = || {
+        entry
+            .weight
+            .parse::<u32>()
+            .context(tr!("Weight or rank must be a non-negative integer"))
+    };
+    Ok(match action {
+        EntryChange::Word => Request::Save(Record::Word(Word {
+            id: id("w:"),
+            text: entry.word.to_string(),
+            py: entry.reading.to_string(),
+            weight: weight()?,
+            note: entry.note.to_string(),
+        })),
+        EntryChange::Phrase => Request::Save(Record::Phrase(Phrase {
+            id: id("p:"),
+            text: entry.word.to_string(),
+            code: entry.reading.to_string(),
+            rank: weight()?,
+        })),
+        EntryChange::Ranking => Request::Save(Record::Pref(Pref {
+            input: entry.input.to_string(),
+            scheme: scheme(entry.scheme).name().into(),
+            key: word_key(&entry.word, &pinyin::reading(&entry.word, &entry.reading)),
+            state: match entry.preference {
+                0 => Preference::Pin(0),
+                1 => Preference::Demote,
+                2 => Preference::Hide,
+                _ => Preference::Normal,
+            },
+        })),
+        EntryChange::Remove => Request::Delete {
+            id: entry.key.to_string(),
+        },
+    })
+}
+
+fn search(ui: &Ui, d: &Dictionary) {
+    use crate::storage::SearchSection;
+    let tab = d.get_tab();
+    let current = d.get_current();
+    if tab >= 2 || current.editing {
+        return;
+    }
+    let section = if tab == 1 {
+        SearchSection::Phrases
+    } else {
+        SearchSection::Words
+    };
+    d.invoke_clear_search();
+    let generation = d.get_search_generation();
+    let query = current.query;
+    d.set_searching(true);
+    ui.request(
+        Request::Search {
+            query: query.to_string(),
+            section: Some(section),
+        },
+        move |window, reply| {
+            let d = window.global::<Dictionary>();
+            if d.get_search_generation() != generation {
+                return;
+            }
+            d.set_searching(false);
+            // Typing invalidates the previous request before the debounce fires.
+            let current = d.get_current();
+            if window.global::<State>().get_page() != 3
+                || d.get_tab() != tab
+                || current.editing
+                || current.query != query
+            {
+                return;
+            }
+            match reply.and_then(|r| r.data()) {
+                Ok(rows) => {
+                    let (entries, truncated) = result_rows(rows, tab == 1);
+                    d.set_truncated(truncated);
+                    d.set_results(ModelRc::new(VecModel::from(entries)));
+                }
+                Err(error) => d.set_search_error(error.to_string().into()),
+            }
+        },
+    );
+}
 
 pub(super) fn fill(s: &State, cfg: &Config) {
     set_spellings(s, &cfg.spellings);
@@ -123,10 +311,176 @@ pub(super) fn edit_spelling(s: &State, action: &str) -> Result<()> {
     Ok(())
 }
 
+fn result_rows(rows: Rows, phrases: bool) -> (Vec<EntryRow>, bool) {
+    const LIMIT: usize = crate::storage::SearchSection::PAGE_SIZE;
+    if phrases {
+        let truncated = rows.phrases.len() > LIMIT;
+        let entries = rows
+            .phrases
+            .into_iter()
+            .take(LIMIT)
+            .map(|p| EntryRow {
+                label: format!(
+                    "{}    ·    {}",
+                    p.code.chars().take(15).collect::<String>(),
+                    p.text
+                        .chars()
+                        .take(28)
+                        .collect::<String>()
+                        .replace(['\r', '\n'], " ")
+                )
+                .into(),
+                key: format!("p:{}", p.id).into(),
+                word: p.text.into(),
+                reading: p.code.into(),
+                weight: p.rank.to_string().into(),
+                ..Default::default()
+            })
+            .collect();
+        return (entries, truncated);
+    }
+    // Older services return all three types. Share the same page budget even
+    // when the response contains more than the extra row used as a probe.
+    let truncated = rows.words.len() + rows.preferences.len() > LIMIT;
+    let word_limit = (LIMIT / 2).max(LIMIT.saturating_sub(rows.preferences.len()));
+    let mut out = vec![];
+    for w in rows.words.into_iter().take(word_limit) {
+        out.push(EntryRow {
+            label: format!(
+                "{}    ·    {}",
+                w.text.chars().take(18).collect::<String>(),
+                w.py.chars().take(24).collect::<String>()
+            )
+            .into(),
+            key: format!("w:{}", w.id).into(),
+            word: w.text.into(),
+            reading: w.py.into(),
+            note: w.note.into(),
+            weight: w.weight.to_string().into(),
+            ..Default::default()
+        });
+    }
+    for p in rows.preferences.into_iter().take(LIMIT - out.len()) {
+        if let Some((text, py)) = p.key.split_once('\t') {
+            let (preference, tag) = preferences::preference_label(&p.state);
+            out.push(EntryRow {
+                label: format!(
+                    "{tag}    ·    {}    ·    {}    ·    {}",
+                    p.scheme,
+                    p.input.chars().take(16).collect::<String>(),
+                    text.chars().take(16).collect::<String>()
+                )
+                .into(),
+                key: Record::Pref(p.clone()).id().into(),
+                word: text.into(),
+                reading: py.into(),
+                weight: "1000".into(),
+                input: p.input.into(),
+                preference,
+                scheme: (0..5).find(|i| scheme(*i).name() == p.scheme).unwrap_or(0),
+                ..Default::default()
+            });
+        }
+    }
+    (out, truncated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{Phrase, Rows, Word};
+
+    fn pending_word() -> EntryDraft {
+        EntryDraft {
+            entry: EntryRow {
+                key: "w:1".into(),
+                word: "羽毛".into(),
+                reading: "yu mao".into(),
+                weight: "1000".into(),
+                ..Default::default()
+            },
+            query: "yu".into(),
+            editing: true,
+            busy: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn duplicate_creation_keeps_the_original_entry() -> Result<()> {
+        use crate::{paths, storage::database::Database};
+
+        let dir = tempfile::tempdir()?;
+        let mut db = Database::open(&paths::fixture(dir.path()))?;
+        let cfg = Config::default();
+        let mut entry = pending_word().entry;
+        entry.key = Default::default();
+        entry.note = "Keep this note".into();
+        entry.weight = "4321".into();
+        db.execute(entry_request(&entry, EntryChange::Word)?, &cfg)?;
+        entry.note = Default::default();
+        entry.weight = "1000".into();
+        let error = db
+            .execute(entry_request(&entry, EntryChange::Word)?, &cfg)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            tr!("This entry already exists. Edit it from the list.")
+        );
+        let rows = crate::storage::database::read_rows(&db.conn, "")?;
+        assert_eq!(rows.words.len(), 1);
+        assert_eq!(rows.words[0].note, "Keep this note");
+        assert_eq!(rows.words[0].weight, 4321);
+        Ok(())
+    }
+
+    #[test]
+    fn old_save_and_delete_replies_cannot_close_another_edit() {
+        let mut draft = pending_word();
+        let old = draft.entry.clone();
+        draft.entry.note = "Revised".into();
+        let save = Ok(Reply::message("Saved"));
+        assert!(!finish_write(&mut draft, &old, true, &save));
+        assert_eq!(draft.entry.note, "Revised");
+        draft.entry.key = "w:2".into();
+        let deleted = Ok(Reply::message("Deleted"));
+        assert!(!finish_write(&mut draft, &old, true, &deleted));
+        assert!(draft.busy && draft.editing);
+        assert_eq!(draft.entry.key, "w:2");
+    }
+
+    #[test]
+    fn applying_a_ranking_marks_only_the_ranking_as_saved() {
+        let mut draft = pending_word();
+        draft.original = draft.entry.clone();
+        draft.entry.input = "ym".into();
+        draft.entry.preference = 1;
+        draft.entry.note = "Unsaved".into();
+        let entry = draft.entry.clone();
+        let saved = Ok(Reply::message("Saved"));
+        assert!(finish_write(&mut draft, &entry, false, &saved));
+        assert!(draft.editing && !draft.busy);
+        assert_ne!(draft.entry, draft.original);
+        draft.entry.note = Default::default();
+        assert_eq!(draft.entry, draft.original);
+    }
+
+    #[test]
+    fn failed_write_keeps_the_draft_and_success_returns_to_the_same_query() {
+        let mut draft = pending_word();
+        let entry = draft.entry.clone();
+        let failed = Err(anyhow::anyhow!("Unavailable"));
+        assert!(finish_write(&mut draft, &entry, true, &failed));
+        assert!(draft.editing && !draft.busy);
+        assert_eq!(draft.error, "Unavailable");
+        assert_eq!(draft.entry, entry);
+        draft.busy = true;
+        let saved = Ok(Reply::message("Saved"));
+        assert!(finish_write(&mut draft, &entry, true, &saved));
+        assert!(!draft.editing && !draft.busy);
+        assert!(draft.error.is_empty());
+        assert_eq!(draft.entry, EntryRow::default());
+        assert_eq!(draft.query, "yu");
+    }
 
     #[test]
     fn word_and_phrase_search_results_stay_separate() {
@@ -146,16 +500,68 @@ mod tests {
             }],
             ..Default::default()
         };
-        let words = crate::i18n::with_english(false, || super::super::result_rows(rows(), false));
+        let (words, truncated) = crate::i18n::with_english(false, || result_rows(rows(), false));
+        assert!(!truncated);
         assert_eq!(words.len(), 1);
         assert_eq!(words[0].key.as_str(), "w:1");
         assert_eq!(words[0].weight.as_str(), "987");
         assert!(!words[0].label.contains("987"));
-        let phrases = crate::i18n::with_english(true, || super::super::result_rows(rows(), true));
+        let Request::Save(Record::Word(word)) =
+            entry_request(&words[0], EntryChange::Word).unwrap()
+        else {
+            panic!("Expected a word");
+        };
+        assert_eq!(word, rows().words[0]);
+        let (phrases, truncated) = crate::i18n::with_english(true, || result_rows(rows(), true));
+        assert!(!truncated);
         assert_eq!(phrases.len(), 1);
         assert_eq!(phrases[0].key.as_str(), "p:2");
         assert_eq!(phrases[0].word.as_str(), "银翎\n输入法");
         assert!(!phrases[0].label.contains('\n'));
+        let Request::Save(Record::Phrase(phrase)) =
+            entry_request(&phrases[0], EntryChange::Phrase).unwrap()
+        else {
+            panic!("Expected a phrase");
+        };
+        assert_eq!(phrase, rows().phrases[0]);
+    }
+
+    #[test]
+    fn search_only_marks_hidden_matches_and_preserves_ranking_ids() {
+        let word = Word {
+            id: "1".into(),
+            text: "羽毛".into(),
+            py: "yu mao".into(),
+            weight: 1000,
+            note: String::new(),
+        };
+        let ranking = Pref {
+            scheme: "full".into(),
+            input: "yumao".into(),
+            key: "羽毛\tyu mao".into(),
+            state: Preference::Demote,
+        };
+        let key = Record::Pref(ranking.clone()).id();
+        for (words, rankings, shown_rankings, more) in [
+            (60, 40, 40, false),
+            (100, 1, 1, true),
+            (50, 51, 50, true),
+            (150, 150, 50, true),
+            (1, 100, 99, true),
+        ] {
+            let rows = Rows {
+                words: vec![word.clone(); words],
+                preferences: vec![ranking.clone(); rankings],
+                ..Default::default()
+            };
+            let (entries, truncated) = result_rows(rows, false);
+            assert_eq!(entries.len(), 100);
+            assert_eq!(truncated, more);
+            assert_eq!(
+                entries.iter().filter(|r| r.key == key).count(),
+                shown_rankings
+            );
+        }
     }
 
     #[test]

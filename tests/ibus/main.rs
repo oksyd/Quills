@@ -103,6 +103,48 @@ async fn registered_input_context() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires private IBus and D-Bus daemons"]
+async fn input_mode_indicator_follows_shift_and_menu_activation() -> Result<()> {
+    let rig = launch(false).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    // Receive the same property updates as the desktop panel.
+    let (): () = ctx
+        .call("SetCapabilities", &(1u32 | 2 | 4 | 8 | 16,))
+        .await?;
+    let mut updates = ctx.receive_signal("UpdateProperty").await?;
+    for (symbol, checked) in [("英", 0u32), ("翎", 1)] {
+        if checked == 0 {
+            for state in [0u32, 1 << 30] {
+                let _: bool = ctx
+                    .call("ProcessKeyEvent", &(0xffe1u32, 0u32, state))
+                    .await?;
+            }
+        } else {
+            let (): () = ctx
+                .call("PropertyActivate", &("InputMode", checked))
+                .await?;
+        }
+        let update = timeout(Duration::from_secs(2), updates.next())
+            .await?
+            .context("missing input mode update")?;
+        let body = update.body();
+        let Variant::Structure(prop) = body.deserialize()? else {
+            anyhow::bail!("expected an IBus property");
+        };
+        assert_eq!(prop.fields()[2], Variant::from("InputMode"));
+        assert_eq!(prop.fields()[9], Variant::U32(checked));
+        let Variant::Variant(value) = &prop.fields()[11] else {
+            anyhow::bail!("missing IBus symbol");
+        };
+        let Variant::Structure(text) = value.as_ref() else {
+            anyhow::bail!("expected IBusText");
+        };
+        assert_eq!(text.fields()[2], Variant::from(symbol));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
 async fn display_language_updates_the_live_ibus_menu() -> Result<()> {
     let rig = launch(false).await?;
     let dir = rig.tmp.path();
@@ -351,7 +393,7 @@ fn registry_cache() -> Result<()> {
             let xml = String::from_utf8(output.stdout)?;
             assert!(xml.contains("<name>quills</name>"));
             assert!(xml.contains("<longname>Quills</longname>"));
-            assert!(xml.contains("<symbol>Q</symbol>"));
+            assert!(xml.contains("<symbol>翎</symbol>"));
             assert!(xml.contains(&format!("<exec>{BINARY} service</exec>")));
         }
     }

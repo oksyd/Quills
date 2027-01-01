@@ -134,5 +134,5 @@ jobs:
             --draft --verify-tag --title "Quills $VERSION" \
             --notes "Ubuntu 26.04 · amd64 · IBus
 
-          [Installation and usage]($docs/packaging/linux/manual.md) · [Changelog]($docs/CHANGELOG.md)" \
+          [Installation and usage]($docs/README.md#quick-start) · [Changelog]($docs/CHANGELOG.md)" \
             "${assets[@]}"

@@ -64,6 +64,27 @@ async fn wait_page(conn: &Connection, expected: &[&str]) -> Result<Tree> {
     }
 }
 
+// Slint omits controls below the viewport from AT-SPI, so there is no object
+// on which to request ScrollTo. Scroll the private display and look up the
+// newly visible controls by name. All activations still go through AT-SPI.
+async fn scroll_down_to(
+    conn: &Connection,
+    keys: &impl Fn(&[&str]) -> Result<()>,
+    expected: &[&str],
+) -> Result<Tree> {
+    for _ in 0..16 {
+        let nodes = wait_page(conn, &[]).await?;
+        if expected
+            .iter()
+            .all(|s| nodes.iter().any(|(name, _)| name == s))
+        {
+            return Ok(nodes);
+        }
+        keys(&["click", "--repeat", "3", "--delay", "30", "5"])?;
+    }
+    anyhow::bail!("cannot scroll to {expected:?}")
+}
+
 async fn activate_control(conn: &Connection, nodes: &Tree, label: &str) -> Result<()> {
     for (_, (owner, path)) in nodes.iter().filter(|(name, _)| name == label) {
         if let Ok(reply) = conn
@@ -114,10 +135,12 @@ async fn tab_to(
     keys: &impl Fn(&[&str]) -> Result<()>,
     label: &str,
 ) -> Result<()> {
-    let nodes = wait_page(conn, &[label]).await?;
+    // Only visible elements appear in the tree. Refresh it when Tab scrolls
+    // a new group into view instead of reusing paths from the old viewport.
     for _ in 0..32 {
+        let nodes = wait_page(conn, &[]).await?;
         for (_, (owner, path)) in nodes.iter().filter(|(name, _)| name == label) {
-            let state: Vec<u32> = conn
+            let reply = conn
                 .call_method(
                     Some(owner.as_str()),
                     path.as_str(),
@@ -125,7 +148,9 @@ async fn tab_to(
                     "GetState",
                     &(),
                 )
-                .await?
+                .await;
+            let state: Vec<u32> = reply
+                .with_context(|| format!("reading focus on {label}"))?
                 .body()
                 .deserialize()?;
             if state.first().is_some_and(|word| word & (1 << 12) != 0) {
@@ -133,13 +158,47 @@ async fn tab_to(
             }
         }
         keys(&["key", "Tab"])?;
-        sleep(Duration::from_millis(50)).await;
     }
     anyhow::bail!("cannot reach {label} using Tab")
 }
 
+async fn check_update_proxy(
+    conn: &Connection,
+    keys: &impl Fn(&[&str]) -> Result<()>,
+    proxy: &str,
+    check: &str,
+    failure: &str,
+) -> Result<Tree> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tab_to(conn, keys, proxy).await?;
+    keys(&["key", "ctrl+a"])?;
+    keys(&["type", &address])?;
+    // Check directly while focus is still in the editor. No separate save.
+    let controls = wait_page(conn, &[proxy, check]).await?;
+    activate_control(conn, &controls, check).await?;
+    let (mut stream, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .context("manual update did not use the proxy entered in Settings")??;
+    let mut headers = BufReader::new(&mut stream).lines();
+    assert_eq!(
+        headers.next_line().await?.as_deref(),
+        Some("CONNECT api.github.com:443 HTTP/1.1")
+    );
+    while headers.next_line().await?.is_some_and(|s| !s.is_empty()) {}
+    stream
+        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await?;
+    drop(stream);
+    wait_page(conn, &[failure, check]).await?;
+    tab_to(conn, keys, check).await?;
+    wait_page(conn, &[failure, check]).await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "private AT-SPI bus, Xvfb and software rendering"]
+#[ignore = "private AT-SPI bus, Xvfb, xdotool and software rendering"]
 async fn screen_reader() -> Result<()> {
     for check in [Check::Chinese, Check::English] {
         timeout(Duration::from_secs(30), check_controls(check)).await??;
@@ -157,6 +216,17 @@ enum Check {
     Keyboard,
     Chinese,
     English,
+}
+
+// AccessKit checks this desktop preference before connecting to AT-SPI.
+struct Accessibility;
+
+#[zbus::interface(name = "org.a11y.Status")]
+impl Accessibility {
+    #[zbus(property)]
+    fn is_enabled(&self) -> bool {
+        true
+    }
 }
 
 async fn check_controls(check: Check) -> Result<()> {
@@ -178,40 +248,40 @@ async fn check_controls(check: Check) -> Result<()> {
                 .success()
         );
     }
-    let (_server, display) = panel::xvfb(dir)?;
+    let (_server, display) = if keyboard {
+        panel::display_server(dir, "1024x600x24")?
+    } else {
+        panel::xvfb(dir)?
+    };
     let app = |name: &str| {
         let mut cmd = isolated(name, dir);
         cmd.env("DISPLAY", &display)
-            .env("GSETTINGS_BACKEND", "memory")
+            .env(
+                "XDG_CURRENT_DESKTOP",
+                if keyboard { "ubuntu:GNOME" } else { "" },
+            )
+            .env("GSETTINGS_BACKEND", "keyfile")
+            .env("GSETTINGS_SCHEMA_DIR", "/usr/share/glib-2.0/schemas")
             .env("LIBGL_ALWAYS_SOFTWARE", "1")
             .env_remove("NO_AT_BRIDGE");
         cmd
     };
-    let mut launcher = Process(
-        app("/usr/libexec/at-spi-bus-launcher")
-            .args(["--launch-immediately", "--a11y=1", "--screen-reader=1"])
-            .spawn()?,
-    );
-    let session = Builder::address(format!("unix:path={}/session", dir.display()).as_str())
+    // Use a second private bus and the real registry, without relying on the
+    // host's bus launcher, activation configuration or accessibility settings.
+    let spi = dir.join("accessibility");
+    fs::create_dir(&spi)?;
+    let _spi_bus = session_bus(&spi).await?;
+    let address = format!("unix:path={}/session", spi.display());
+    let _status = Builder::address(format!("unix:path={}/session", dir.display()).as_str())
+        .serve_at("/org/a11y/bus", Accessibility)
+        .name("org.a11y.Bus")
         .build()
         .await?;
-    let address = loop {
-        if let Ok(reply) = session
-            .call_method(
-                Some("org.a11y.Bus"),
-                "/org/a11y/bus",
-                Some("org.a11y.Bus"),
-                "GetAddress",
-                &(),
-            )
-            .await
-        {
-            break reply.body().deserialize::<String>()?;
-        }
-        ensure!(launcher.0.try_wait()?.is_none(), "AT-SPI bus did not start");
-        sleep(Duration::from_millis(40)).await;
-    };
-    ensure!(address.starts_with(&format!("unix:path={}/", dir.display())));
+    let _registry = Process(
+        app("/usr/libexec/at-spi2-registryd")
+            .env("AT_SPI_BUS_ADDRESS", &address)
+            .spawn()?,
+    );
     let bus = Builder::address(address.as_str()).build().await?;
     // Give the app picker one deterministic launcher. No desktop from the
     // ambient session should be needed to create or edit a rule.
@@ -221,8 +291,29 @@ async fn check_controls(check: Check) -> Result<()> {
         launchers.join("org.quills.Example.desktop"),
         "[Desktop Entry]\nType=Application\nName=Sample Editor\n",
     )?;
+    if !keyboard {
+        // Reopening a child must work without an earlier in-memory tab selection.
+        let state = dir.join("state/quills");
+        fs::create_dir_all(&state)?;
+        let page = if chinese { 4 } else { 5 };
+        fs::write(
+            state.join("window.toml"),
+            format!("page = {page}\nwidth = 920\nheight = 684\n"),
+        )?;
+    }
+    // If the explicit update proxy is ignored, fail locally instead of using
+    // a proxy inherited from the desktop.
+    let mut settings = app(BINARY);
+    for key in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+        settings.env(key, "http://127.0.0.1:1");
+    }
     let window = Process(
-        app(BINARY)
+        settings
+            .env_remove("all_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY")
+            .env("AT_SPI_BUS_ADDRESS", &address)
             .env("XDG_DATA_DIRS", dir.join("share"))
             .arg("settings")
             .spawn()?,
@@ -233,41 +324,134 @@ async fn check_controls(check: Check) -> Result<()> {
     let system = label(["跟随系统", "System"]);
     let apps = label(["应用偏好", "App preferences"]);
     let privacy = label(["隐私与同步", "Privacy & sync"]);
-    let about = label(["关于与更新", "About & updates"]);
-    let back = label(["返回常规", "Back to General"]);
+    let general_tab = label(["常规", "General"]);
+    let input_tab = label(["输入", "Input"]);
+    let dictionaries_tab = label(["词库", "Dictionaries"]);
+    let about_tab = label(["关于", "About"]);
+    let updates = label(["自动更新", "Automatic updates"]);
+    let proxy = label(["HTTP 代理", "HTTP proxy"]);
+    let check_updates = label(["检查更新", "Check for updates"]);
+    let diagnostics = label(["查看诊断", "Diagnostics"]);
+    let licenses = label(["数据来源与许可", "Data sources and licenses"]);
+    let about = [
+        updates,
+        proxy,
+        check_updates,
+        diagnostics,
+        licenses,
+        about_tab,
+    ];
+    let back_prefix = label(["返回", "Back to "]);
+    let back_input = label(["返回输入", "Back to Input"]);
+    let back_dictionaries = label(["返回词库", "Back to Dictionaries"]);
+    let add_app = label(["添加应用", "Add application"]);
     let private = label(["隐私模式", "Private mode"]);
-    let general = [practice, dark, system, apps, privacy, about];
-    let mut current = wait_page(&bus, &general).await?;
+    let words = label(["我的词语", "My words"]);
+    let general = [practice, dark, system, about_tab];
+    let input = [
+        label(["拼音方案", "Pinyin scheme"]),
+        label(["每页候选数", "Candidates per page"]),
+        about_tab,
+    ];
+    let dictionaries = [words, privacy, about_tab];
+    let mut current = if keyboard {
+        wait_page(&bus, &["Try here", general_tab, about_tab]).await?
+    } else {
+        let (child, back, parent) = if chinese {
+            (add_app, back_input, input)
+        } else {
+            (private, back_dictionaries, dictionaries)
+        };
+        let restored = wait_page(&bus, &[child, back, about_tab]).await?;
+        activate_control(&bus, &restored, back).await?;
+        let parent = wait_page(&bus, &parent).await?;
+        activate_control(&bus, &parent, general_tab).await?;
+        wait_page(&bus, &general).await?
+    };
+    ensure!(
+        !current
+            .iter()
+            .any(|(name, _)| name == apps || name == privacy),
+        "General must not duplicate Input and Dictionaries links"
+    );
     let obsolete = [
+        label(["关于与更新", "About & updates"]),
+        label(["候选", "Candidates"]),
         label(["更多", "More"]),
         label(["保存设置", "Save settings"]),
         label(["撤销更改", "Revert"]),
+        label(["IBus 已连接", "IBus connected"]),
+        label(["IBus 未连接", "IBus offline"]),
+        label(["更改自动保存", "Changes save automatically"]),
+        label(["其他设置", "Additional settings"]),
     ];
     ensure!(
         !current.iter().any(|(n, _)| obsolete.contains(&n.as_str())),
-        "obsolete navigation or manual save controls"
+        "redundant navigation or service details on the initial page"
     );
     let config = dir.join("cfg/quills/config.toml");
+    // Target only the window on the fresh private display. Never use the
+    // ambient display, clipboard or a real application window.
+    let keys = |args: &[&str]| -> Result<()> {
+        ensure!(
+            app("xdotool").args(args).status()?.success(),
+            "Xvfb input {args:?}"
+        );
+        Ok(())
+    };
+    use x11rb::connection::Connection as _;
+    let (x, screen) = x11rb::connect(Some(&display))?;
+    let windows = panel::settings_windows(&x, x.setup().roots[screen].root)?;
+    let [id] = windows.as_slice() else {
+        anyhow::bail!("expected an isolated settings window");
+    };
+    keys(&["windowfocus", &id.to_string()])?;
     if keyboard {
-        // Target only the window on the fresh private display. Never use the
-        // ambient display, clipboard or a real application window.
-        let keys = |args: &[&str]| -> Result<()> {
-            ensure!(
-                app("xdotool").args(args).status()?.success(),
-                "Xvfb keyboard input"
-            );
-            Ok(())
-        };
-        use x11rb::connection::Connection as _;
-        let (x, screen) = x11rb::connect(Some(&display))?;
-        let windows = panel::settings_windows(&x, x.setup().roots[screen].root)?;
-        let [id] = windows.as_slice() else {
-            anyhow::bail!("expected an isolated settings window");
-        };
+        use x11rb::protocol::xproto::ConnectionExt;
+        let size = x.get_geometry(*id)?.reply()?;
+        ensure!(
+            size.width <= 1024 && size.height <= 600,
+            "settings exceed the display"
+        );
+        // Before setup, practice is optional and receives focus when opened.
+        wait_page(&bus, &["Open Keyboard Settings", "Try here"]).await?;
+        tab_to(&bus, &keys, "Try here").await?;
+        keys(&["key", "Return"])?;
+        wait_page(&bus, &[practice, "Hide practice"]).await?;
+        keys(&["key", "n", "i", "h", "a", "o", "space"])?;
+        wait_page(&bus, &["你好", "Clear"]).await?;
+        tab_to(&bus, &keys, "Clear").await?;
+        keys(&["key", "Return"])?;
+        tab_to(&bus, &keys, "Hide practice").await?;
+        keys(&["key", "Return"])?;
+        wait_page(&bus, &["Try here"]).await?;
+
+        // Simulate returning from Settings with a new source in the private keyfile.
+        keys(&["windowfocus", &x.setup().roots[screen].root.to_string()])?;
+        ensure!(
+            app("gsettings")
+                .args([
+                    "set",
+                    "org.gnome.desktop.input-sources",
+                    "sources",
+                    "[('xkb', 'us'), ('ibus', 'quills')]"
+                ])
+                .status()?
+                .success()
+        );
         keys(&["windowfocus", &id.to_string()])?;
+        current = wait_page(&bus, &[practice]).await?;
+        ensure!(
+            !current
+                .iter()
+                .any(|(name, _)| name == "Open Keyboard Settings")
+        );
+        tab_to(&bus, &keys, dictionaries_tab).await?;
+        keys(&["key", "Return"])?;
+        wait_page(&bus, &[words]).await?;
         tab_to(&bus, &keys, privacy).await?;
         keys(&["key", "Return"])?;
-        wait_page(&bus, &[private, back]).await?;
+        wait_page(&bus, &[private, back_dictionaries, about_tab]).await?;
         tab_to(&bus, &keys, private).await?;
         keys(&["key", "space"])?;
         wait_page(&bus, &["Paused"]).await?;
@@ -276,9 +460,15 @@ async fn check_controls(check: Check) -> Result<()> {
         tab_to(&bus, &keys, private).await?;
         keys(&["key", "space"])?;
         persisted(&config, "privacy", false).await?;
-        tab_to(&bus, &keys, back).await?;
+        tab_to(&bus, &keys, back_dictionaries).await?;
         keys(&["key", "Return"])?;
-        wait_page(&bus, &general).await?;
+        wait_page(&bus, &[words]).await?;
+        tab_to(&bus, &keys, about_tab).await?;
+        keys(&["key", "Return"])?;
+        wait_page(&bus, &[updates, diagnostics]).await?;
+        tab_to(&bus, &keys, general_tab).await?;
+        keys(&["key", "Return"])?;
+        wait_page(&bus, &[practice]).await?;
         tab_to(&bus, &keys, practice).await?;
         keys(&["key", "n", "i", "h", "a", "o", "space"])?;
         wait_page(&bus, &["你好", "Clear"]).await?;
@@ -288,11 +478,61 @@ async fn check_controls(check: Check) -> Result<()> {
         assert_eq!(saved["follow_system"].as_bool(), Some(false));
         assert_eq!(saved["learning"].as_bool(), Some(true));
         assert_eq!(saved["privacy"].as_bool(), Some(false));
+        // The inactive word draft must survive destruction of the dictionary page.
+        keys(&["windowsize", &id.to_string(), "680", "480"])?;
+        for (control, destination) in [("Dictionaries", "New word"), ("New word", "Save word")] {
+            current = wait_page(&bus, &[control]).await?;
+            activate_control(&bus, &current, control).await?;
+            wait_page(&bus, &[destination]).await?;
+        }
+        tab_to(&bus, &keys, "Word").await?;
+        keys(&["type", "quills"])?;
+        tab_to(&bus, &keys, "Pinyin").await?;
+        keys(&["type", "yu mao"])?;
+        current = wait_page(&bus, &["Close"]).await?;
+        activate_control(&bus, &current, "Close").await?;
+        current = wait_page(&bus, &["Discard and close", "Keep editing"]).await?;
+        activate_control(&bus, &current, "Keep editing").await?;
+        for (control, destination) in [
+            ("Phrases", "New phrase"),
+            ("General", "Pinyin practice"),
+            ("Dictionaries", "New phrase"),
+            ("My words", "Save word"),
+            ("Save word", "Find a word or reading"),
+            ("quills    ·    yu mao", "Edit word"),
+            ("Ranking", "Apply ranking"),
+            ("Cancel", "Find a word or reading"),
+            ("New word", "Save word"),
+        ] {
+            current = wait_page(&bus, &[control]).await?;
+            activate_control(&bus, &current, control).await?;
+            wait_page(&bus, &[destination]).await?;
+        }
+        // A duplicate must keep the editor open and present the service's
+        // localized guidance without any D-Bus error prefix.
+        tab_to(&bus, &keys, "Word").await?;
+        keys(&["type", "quills"])?;
+        tab_to(&bus, &keys, "Pinyin").await?;
+        keys(&["type", "yu mao"])?;
+        current = wait_page(&bus, &["Save word"]).await?;
+        activate_control(&bus, &current, "Save word").await?;
+        wait_page(
+            &bus,
+            &[
+                "This entry already exists. Edit it from the list.",
+                "Save word",
+            ],
+        )
+        .await?;
         drop(window);
         terminate(&mut rig.service)?;
         let db = rusqlite::Connection::open(dir.join("data/quills/user.db"))?;
         let count: i64 = db.query_row("SELECT count(*) FROM word_stats", [], |r| r.get(0))?;
         assert_eq!(count, 0);
+        let entry: (String, String) = db.query_row("SELECT text, py FROM user_words", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        assert_eq!(entry, ("quills".into(), "yu mao".into()));
         return Ok(());
     }
 
@@ -302,10 +542,14 @@ async fn check_controls(check: Check) -> Result<()> {
         // through the same segmented control available to the user.
         let original = fs::read(&config)?;
         activate_control(&bus, &current, "本页恢复默认").await?;
-        current = wait_page(&bus, &["本页恢复默认", practice]).await?;
+        current = wait_page(&bus, &["确认恢复默认", "取消", general_tab]).await?;
+        activate_control(&bus, &current, "取消").await?;
+        current = wait_page(&bus, &["本页恢复默认", general_tab]).await?;
         assert_eq!(fs::read(&config)?, original);
         activate_control(&bus, &current, "本页恢复默认").await?;
-        current = wait_page(&bus, &["Pinyin practice", "System", "简体中文"]).await?;
+        current = wait_page(&bus, &["确认恢复默认"]).await?;
+        activate_control(&bus, &current, "确认恢复默认").await?;
+        current = wait_page(&bus, &["About", "System", "简体中文"]).await?;
         let reset = persisted(&config, "language", "en").await?;
         assert_eq!(reset["learning"].as_bool(), Some(false));
         activate_control(&bus, &current, "简体中文").await?;
@@ -322,11 +566,15 @@ async fn check_controls(check: Check) -> Result<()> {
     current = wait_page(&bus, &general).await?;
     activate_control(&bus, &current, dark).await?;
 
-    // Use the links on General and the back control on each child page.
-    let add_app = label(["添加应用", "Add application"]);
+    // Visit each link on its own tab and verify the actual return destination.
     let save_rule = label(["保存规则", "Save rule"]);
+    activate_control(&bus, &current, input_tab).await?;
+    wait_page(&bus, &input).await?;
+    // The gutter stays inside the scroller and away from spin boxes.
+    keys(&["mousemove", "--window", &id.to_string(), "16", "250"])?;
+    current = scroll_down_to(&bus, &keys, &[apps]).await?;
     activate_control(&bus, &current, apps).await?;
-    current = wait_page(&bus, &[add_app, back]).await?;
+    current = wait_page(&bus, &[add_app, back_input, about_tab]).await?;
     activate_control(&bus, &current, add_app).await?;
     current = wait_page(&bus, &["Sample Editor"]).await?;
     activate_control(&bus, &current, "Sample Editor").await?;
@@ -335,13 +583,25 @@ async fn check_controls(check: Check) -> Result<()> {
     let rule = "Sample Editor · org.quills.Example";
     current = wait_page(&bus, &[rule]).await?;
     activate_control(&bus, &current, rule).await?;
-    current = wait_page(&bus, &[label(["移除规则", "Remove rule"]), back]).await?;
-    activate_control(&bus, &current, back).await?;
+    current = wait_page(&bus, &[label(["移除规则", "Remove rule"]), back_input]).await?;
+    activate_control(&bus, &current, back_input).await?;
+    current = wait_page(&bus, &[apps, dictionaries_tab]).await?;
 
-    current = wait_page(&bus, &general).await?;
+    // About is a peer tab even when opened from a child page.
+    activate_control(&bus, &current, apps).await?;
+    current = wait_page(&bus, &[back_input, about_tab]).await?;
+    activate_control(&bus, &current, about_tab).await?;
+    current = wait_page(&bus, &about).await?;
+    ensure!(
+        !current
+            .iter()
+            .any(|(name, _)| name.starts_with(back_prefix))
+    );
+    activate_control(&bus, &current, dictionaries_tab).await?;
+    current = wait_page(&bus, &dictionaries).await?;
     activate_control(&bus, &current, privacy).await?;
     let learning = label(["自动学习常用词", "Learn frequently used words"]);
-    current = wait_page(&bus, &[private, learning, back]).await?;
+    current = wait_page(&bus, &[private, learning, back_dictionaries, about_tab]).await?;
     activate_control(&bus, &current, learning).await?;
     persisted(&config, "learning", true).await?;
     current = wait_page(&bus, &[private]).await?;
@@ -352,47 +612,144 @@ async fn check_controls(check: Check) -> Result<()> {
     activate_control(&bus, &current, private).await?;
     let resumed = persisted(&config, "privacy", false).await?;
     assert_eq!(resumed["learning"].as_bool(), Some(true));
-    current = wait_page(&bus, &[learning, back]).await?;
+    current = wait_page(&bus, &[learning, back_dictionaries]).await?;
     activate_control(&bus, &current, learning).await?;
     persisted(&config, "learning", false).await?;
-    activate_control(&bus, &current, back).await?;
+    activate_control(&bus, &current, back_dictionaries).await?;
+    current = wait_page(&bus, &dictionaries).await?;
 
-    current = wait_page(&bus, &general).await?;
-    activate_control(&bus, &current, about).await?;
-    let diagnostics = label(["查看诊断", "Diagnostics"]);
+    // A second visit from Privacy must not introduce a back button either.
+    activate_control(&bus, &current, privacy).await?;
+    current = wait_page(&bus, &[back_dictionaries, about_tab]).await?;
+    activate_control(&bus, &current, about_tab).await?;
+    current = wait_page(&bus, &about).await?;
     let report = label(["诊断报告", "Diagnostic report"]);
-    current = wait_page(
-        &bus,
-        &[label(["自动更新", "Automatic updates"]), diagnostics],
-    )
-    .await?;
-    ensure!(!current.iter().any(|(n, _)| n == report));
+    let hide_report = label(["收起诊断", "Hide diagnostics"]);
+    let hide_credits = label(["收起许可信息", "Hide credits"]);
+    ensure!(
+        !current.iter().any(|(name, _)| name.starts_with(back_prefix)
+            || name == report
+            || name.contains("CC-CEDICT"))
+    );
     activate_control(&bus, &current, diagnostics).await?;
-    current = wait_page(&bus, &[report, back]).await?;
-    activate_control(&bus, &current, back).await?;
+    current = scroll_down_to(&bus, &keys, &[hide_report, report]).await?;
+    activate_control(&bus, &current, hide_report).await?;
+    current = wait_page(&bus, &about).await?;
+    ensure!(!current.iter().any(|(name, _)| name == report));
+    activate_control(&bus, &current, licenses).await?;
+    current = wait_page(&bus, &[hide_credits]).await?;
+    ensure!(current.iter().any(|(name, _)| name.contains("CC-CEDICT")));
+    activate_control(&bus, &current, hide_credits).await?;
 
-    // A page-specific control confirms the destination, even though all four
-    // primary tabs are always visible.
+    wait_page(&bus, &about).await?;
+    let failure = label([
+        "无法连接 GitHub，请检查网络或 HTTP 代理。",
+        "Cannot reach GitHub. Check your network or HTTP proxy.",
+    ]);
+    current = check_update_proxy(&bus, &keys, proxy, check_updates, failure).await?;
+    activate_control(&bus, &current, general_tab).await?;
     current = wait_page(&bus, &general).await?;
-    for (tab, control) in [
-        (
-            ["候选", "Candidates"],
-            ["每页候选数", "Candidates per page"],
-        ),
-        (["词库", "Dictionaries"], ["保存词条", "Save word"]),
-        (["常规", "General"], ["拼音练习", "Pinyin practice"]),
-        (["输入", "Input"], ["拼音方案", "Pinyin scheme"]),
-    ] {
-        activate_control(&bus, &current, label(tab)).await?;
-        current = wait_page(&bus, &[label(control)]).await?;
-    }
-    activate_control(
-        &bus,
-        &current,
-        label(["拼音纠错", "Correct typing mistakes"]),
-    )
-    .await?;
-    let saved = persisted(&config, "correction", false).await?;
+    let new = label(["添加词语", "New word"]);
+    let save = label(["保存词条", "Save word"]);
+    let tools = label(["导入与导出", "Import & export"]);
+    let reset_page = label(["本页恢复默认", "Reset page"]);
+    activate_control(&bus, &current, dictionaries_tab).await?;
+    current = wait_page(&bus, &[words, new, tools]).await?;
+    ensure!(
+        !current
+            .iter()
+            .any(|(name, _)| name == save || name == reset_page)
+    );
+    activate_control(&bus, &current, new).await?;
+    current = wait_page(&bus, &[save, tools]).await?;
+    activate_control(&bus, &current, general_tab).await?;
+    current = wait_page(&bus, &general).await?;
+
+    // Input includes the candidate preview. Resetting one group must preserve
+    // a customized setting from its neighbour, even after a cancelled reset.
+    let width = label(["全角", "Full width"]);
+    let layout = label(["候选排列", "Layout"]);
+    let vertical = label(["竖排", "Vertical"]);
+    let hint = label(["按数字键选词", "Number keys select a candidate."]);
+    let basic = label(["重置基础输入", "Reset basic input"]);
+    let candidates = label(["重置候选", "Reset candidates"]);
+    let confirm = label(["确认恢复默认", "Confirm reset"]);
+    let cancel = label(["取消", "Cancel"]);
+    activate_control(&bus, &current, input_tab).await?;
+    // Both a child page and a change of tab must retain the Input viewport.
+    wait_page(&bus, &[apps]).await?;
+    keys(&["click", "--repeat", "18", "--delay", "20", "4"])?;
+    current = wait_page(&bus, &[width, basic, layout, vertical, hint, candidates]).await?;
+    ensure!(!current.iter().any(|(name, _)| name == reset_page));
+    activate_control(&bus, &current, width).await?;
+    persisted(&config, "full_width", true).await?;
+    current = wait_page(&bus, &[vertical]).await?;
+    activate_control(&bus, &current, vertical).await?;
+    persisted(&config, "vertical", true).await?;
+    current = wait_page(&bus, &[basic, hint]).await?;
+    activate_control(&bus, &current, basic).await?;
+    current = wait_page(&bus, &[confirm, cancel]).await?;
+    activate_control(&bus, &current, cancel).await?;
+    current = wait_page(&bus, &[candidates, hint]).await?;
+    activate_control(&bus, &current, candidates).await?;
+    current = wait_page(&bus, &[confirm, cancel]).await?;
+    activate_control(&bus, &current, confirm).await?;
+    let after_reset = persisted(&config, "vertical", false).await?;
+    assert_eq!(after_reset["full_width"].as_bool(), Some(true));
+    assert_eq!(after_reset["follow_panel"].as_bool(), Some(false));
+
+    // These switches are directly accessible without opening a disclosure.
+    let correction = label(["拼音纠错", "Correct typing mistakes"]);
+    let completion = label(["输入补全", "Suggest completions"]);
+    let annotations = label(["显示候选注释", "Show annotations"]);
+    current = scroll_down_to(&bus, &keys, &[correction, completion, annotations]).await?;
+    activate_control(&bus, &current, correction).await?;
+    persisted(&config, "correction", false).await?;
+
+    let fuzzy = label(["模糊音", "Fuzzy Pinyin"]);
+    let shortcuts = label(["快捷键", "Shortcuts"]);
+    let clear = label(["清除 · 中英文切换", "Clear · Chinese / English"]);
+    let reset = label(["恢复默认 · 中英文切换", "Reset · Chinese / English"]);
+    current = scroll_down_to(&bus, &keys, &[fuzzy, shortcuts]).await?;
+    ensure!(
+        !current
+            .iter()
+            .any(|(name, _)| name == "z / zh" || name == clear)
+    );
+    activate_control(&bus, &current, fuzzy).await?;
+    let reset_fuzzy = label(["重置模糊音", "Reset fuzzy Pinyin"]);
+    current = scroll_down_to(&bus, &keys, &[fuzzy, "z / zh", reset_fuzzy]).await?;
+    activate_control(&bus, &current, "z / zh").await?;
+    let mut pairs = after_reset["fuzzy"].clone();
+    pairs["z_zh"] = true.into();
+    persisted(&config, "fuzzy", pairs).await?;
+    current = wait_page(&bus, &[reset_fuzzy]).await?;
+    activate_control(&bus, &current, reset_fuzzy).await?;
+    current = wait_page(&bus, &[confirm]).await?;
+    activate_control(&bus, &current, confirm).await?;
+    persisted(&config, "fuzzy", after_reset["fuzzy"].clone()).await?;
+    current = wait_page(&bus, &[fuzzy]).await?;
+    activate_control(&bus, &current, fuzzy).await?;
+    current = scroll_down_to(&bus, &keys, &[shortcuts]).await?;
+    activate_control(&bus, &current, shortcuts).await?;
+    current = scroll_down_to(&bus, &keys, &[clear]).await?;
+    // The expanded section and scroll position must be restored together.
+    activate_control(&bus, &current, dictionaries_tab).await?;
+    current = wait_page(&bus, &[save]).await?;
+    activate_control(&bus, &current, input_tab).await?;
+    current = wait_page(&bus, &[clear]).await?;
+    // The mode shortcut offers only actions that apply to the current binding.
+    ensure!(!current.iter().any(|(name, _)| name == reset));
+    activate_control(&bus, &current, clear).await?;
+    current = wait_page(&bus, &[reset]).await?;
+    ensure!(!current.iter().any(|(name, _)| name == clear));
+    persisted(&config, "shortcuts", toml::Table::new()).await?;
+    activate_control(&bus, &current, reset).await?;
+    wait_page(&bus, &[clear]).await?;
+    let defaults = toml::Table::from_iter([("mode".to_owned(), "Shift".into())]);
+    let saved = persisted(&config, "shortcuts", defaults).await?;
+    assert_eq!(saved["correction"].as_bool(), Some(false));
+    assert_eq!(saved["full_width"].as_bool(), Some(true));
     assert_eq!(saved["dark"].as_bool(), Some(true));
     assert_eq!(saved["follow_system"].as_bool(), Some(false));
     assert_eq!(saved["privacy"].as_bool(), Some(false));

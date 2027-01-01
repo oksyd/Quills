@@ -9,6 +9,9 @@ export struct AppRow { id: string, mode: int, no-learn: bool }
 export struct ConflictRow { id: string, local: string, remote: string }
 export struct DomainRow { name: string, size: int, active: bool }
 
+export enum SourceIssue { none, missing, unregistered, unavailable }
+export enum InputGroup { basics, candidates, assistance, fuzzy, shortcuts }
+
 export global State {
     in-out property <int> page;
     in-out property <bool> en;
@@ -24,16 +27,20 @@ export global State {
     in-out property <bool> update-supported;
     in-out property <bool> update-enabled;
     in-out property <bool> update-busy;
-    in-out property <bool> update-available;
+    out property <bool> update-available: self.update-supported && self.update-version != "";
     in-out property <string> update-status;
     in-out property <string> update-version;
+    in-out property <string> update-proxy;
+    in-out property <bool> proxy-dirty;
+    in-out property <string> proxy-error;
     in-out property <bool> saving;
-    in-out property <bool> connected;
+    in-out property <SourceIssue> source-issue;
     in-out property <string> status;
     in-out property <string> notice;
     in-out property <string> diagnostic;
     in-out property <string> version;
     in-out property <string> confirm;
+    in-out property <InputGroup> reset-group;
     in-out property <bool> active;
     in-out property <bool> english;
     in-out property <bool> traditional;
@@ -41,7 +48,6 @@ export global State {
     in-out property <bool> full-width;
     in-out property <int> scheme;
     out property <[string]> schemes: [@tr("Full Pinyin"), @tr("Xiaohe"), @tr("Ziranma"), @tr("Microsoft"), @tr("Custom")];
-    in-out property <int> preference-scheme;
     in-out property <string> keymap;
     in-out property <string> preview;
     in-out property <string> shortcuts;
@@ -63,7 +69,6 @@ export global State {
     in-out property <bool> developer;
     in-out property <[DomainRow]> domain-rows;
     in-out property <[EntryRow]> spelling-rows;
-    in-out property <int> dictionary-tab;
     in-out property <string> spelling-code;
     in-out property <string> spelling-text;
     in-out property <bool> remember;
@@ -80,18 +85,9 @@ export global State {
     in-out property <string> domain;
     in-out property <int> scope;
     in-out property <bool> overwrite;
-    in-out property <string> search;
-    in-out property <[EntryRow]> results;
     in-out property <string> conflict-id;
     in-out property <[ConflictRow]> conflicts;
     in-out property <string> file-preview;
-    in-out property <string> id;
-    in-out property <string> word;
-    in-out property <string> reading;
-    in-out property <string> note;
-    in-out property <string> weight: "1000";
-    in-out property <string> input;
-    in-out property <int> preference;
     in-out property <string> app;
     in-out property <int> mode;
     in-out property <bool> no-learn;
@@ -113,6 +109,7 @@ export global State {
     out property <color> soft: dark ? #2b3544 : #eef1f5;
     out property <color> focus-color: dark ? #9fbbec : #496e9e;
     out property <color> icon: dark ? #bdcadd : #566579;
+    out property <length> field-width: en ? 246px : 218px;
     // Editors publish only validated values. Changes in the same event are
     // coalesced by the settings controller, including during initialization.
     changed en => { self.action("autosave"); }
@@ -156,6 +153,7 @@ export global State {
     changed page => {
         self.confirm = ""; self.file-preview = ""; self.file = "";
         if self.page == 6 { self.action("update-status"); }
+        else if self.proxy-dirty { self.action("update-proxy-save"); }
     }
     changed file => { self.confirm = ""; self.file-preview = ""; }
     changed overwrite => { self.confirm = ""; self.file-preview = ""; }
@@ -174,10 +172,17 @@ export component Help inherits Text {
 }
 
 export component Card inherits Rectangle {
+    in property <bool> compact;
     border-radius: 12px; border-width: 1px; border-color: State.line;
     background: State.surface;
     vertical-stretch: 0;
-    VerticalLayout { padding: 19px; spacing: 12px; @children }
+    VerticalLayout {
+        padding-left: 19px; padding-right: 19px;
+        padding-top: root.compact ? 12px : 19px;
+        padding-bottom: self.padding-top;
+        spacing: root.compact ? 8px : 12px;
+        @children
+    }
 }
 
 export component Line inherits Rectangle {
@@ -237,6 +242,58 @@ export component Action inherits Rectangle {
     }
 }
 
+export enum Direction { down, up, left, right }
+
+// Draw each direction directly so the software renderer needs no image rotation.
+export component Chevron inherits Path {
+    in property <Direction> direction;
+    private property <bool> sideways: direction == Direction.left || direction == Direction.right;
+    private property <float> base: direction == Direction.left || direction == Direction.up ? 14 : 10;
+    width: 22px; height: 22px;
+    viewbox-width: 24; viewbox-height: 24;
+    stroke: State.muted; stroke-width: 1.5px;
+    accessible-role: none;
+    MoveTo { x: root.sideways ? root.base : 8; y: root.sideways ? 8 : root.base; }
+    LineTo { x: root.sideways ? 24 - root.base : 12; y: root.sideways ? 12 : 24 - root.base; }
+    LineTo { x: root.sideways ? root.base : 16; y: root.sideways ? 16 : root.base; }
+}
+
+export component OptionRow inherits Action {
+    in property <string> caption;
+    in property <Direction> direction: Direction.right;
+    accessible-description: root.caption;
+    min-height: root.caption == "" ? 36px : 46px;
+    vertical-stretch: 0;
+    background: transparent;
+    if root.hovered: Rectangle {
+        x: -8px; y: -5px; width: root.width + 16px; height: root.height + 10px;
+        background: root.pressed ? State.line : State.soft;
+        border-radius: 8px;
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        cross-axis-alignment: center;
+        VerticalLayout {
+            alignment: center; spacing: 2px; horizontal-stretch: 1;
+            Text {
+                text: root.label; color: State.ink; font-size: 15px;
+                font-weight: 550; accessible-role: none;
+            }
+            if root.caption != "": Help {
+                text: root.caption; accessible-role: none;
+            }
+        }
+        Chevron { direction: root.direction; }
+    }
+}
+
+export component DisclosureRow inherits OptionRow {
+    in-out property <bool> expanded;
+    accessible-expanded: root.expanded;
+    direction: root.expanded ? Direction.up : Direction.down;
+    activate => { root.expanded = !root.expanded; }
+}
+
 export component PowerSwitch inherits Action {
     in-out property <bool> checked;
     width: 45px; height: 36px;
@@ -262,4 +319,50 @@ export component PowerSwitch inherits Action {
 export component Toggle inherits Setting {
     in-out property <bool> checked;
     PowerSwitch { checked <=> root.checked; label: root.label; }
+}
+
+export component Segments inherits Rectangle {
+    in property <string> first;
+    in property <string> second;
+    in property <bool> appearance;
+    in property <bool> allow-system: appearance;
+    in-out property <int> choice;
+    in-out property <bool> right;
+    width: root.allow-system ? (State.en ? 294px : 266px) : State.field-width; height: 38px;
+    background: State.soft; border-radius: 10px;
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding: 2.5px;
+        for name[i] in (root.allow-system ? [@tr("System"), root.first, root.second] : [root.first, root.second]): option := Action {
+            private property <bool> current: root.allow-system ? root.choice == i : (i == 1) == root.right;
+            label: name;
+            width: (root.width - 5px) / (root.allow-system ? 3 : 2); height: 33px;
+            border-radius: 8px;
+            accessible-role: radio-button;
+            accessible-checkable: true;
+            accessible-checked: current;
+            background: current ? (State.dark ? #445167 : #fff) :
+                self.hovered ? State.line : transparent;
+            drop-shadow-blur: current ? 3px : 0px;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: current ? #273a5326 : transparent;
+            activate => { if root.allow-system { root.choice = i; } else { root.right = i == 1; } }
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                alignment: center; spacing: 6px;
+                if root.appearance && i > 0: Image {
+                    width: 22px; height: 22px;
+                    source: i == 1 ? @image-url("../icons/sun.svg") : @image-url("../icons/moon.svg");
+                    colorize: option.current ? State.ink : State.muted;
+                    accessible-role: none;
+                }
+                Text {
+                    text: name; font-size: 15.5px;
+                    font-weight: option.current ? 600 : 400;
+                    color: option.current ? State.ink : State.muted;
+                    vertical-alignment: center; accessible-role: none;
+                }
+            }
+        }
+    }
 }

@@ -1,0 +1,7 @@
+{
+    "uuid": "quills@oksyd.github.io",
+    "name": "Quills Candidates",
+    "description": "Use a silver highlight and compact spacing in the native Quills candidate popup.",
+    "shell-version": ["50"],
+    "url": "https://github.com/oksyd/Quills"
+}

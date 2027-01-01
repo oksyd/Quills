@@ -31,44 +31,47 @@ component WindowButton inherits Action {
 }
 
 export component Header inherits Rectangle {
+    in property <int> active-tab;
     in property <bool> maximized;
+    in property <bool> compact;
     in property <[string]> labels;
     callback navigate(int);
     callback toggle-maximize;
     callback close-window;
-    height: 82px;
+    private property <bool> narrow: self.width < 760px;
+    height: narrow || compact ? 62px : 74px;
     WindowMoveArea {
         TouchArea { double-clicked => { root.toggle-maximize(); } }
     }
     Image {
-        x: 27px; y: 18px; width: 46px; height: 46px;
+        x: root.narrow ? 17px : 27px; width: root.narrow ? 38px : 46px; height: self.width;
         source: @image-url("../../../resources/icons/quills.svg");
         accessible-role: none;
     }
-    Image {
-        x: 78px; y: 28px; width: 72px; height: 27px;
+    if !root.narrow: Image {
+        x: 78px; width: 72px; height: 27px;
         source: @image-url("../icons/wordmark.svg");
         colorize: State.ink;
-        accessible-label: "Quills";
+        accessible-role: none;
     }
     tabs := HorizontalLayout {
         cross-axis-alignment: center;
         x: (root.width - self.width) / 2;
         width: self.preferred-width;
         height: root.height;
-        spacing: State.en ? 8px : 16px;
-        for title[i] in [root.labels[0],root.labels[1],root.labels[2],root.labels[3]]: Tab {
-            width: State.en ? (i < 2 ? 86px : 109px) : 78px;
-            label: title;
-            selected: State.page == i || (i == 0 && State.page >= 4);
-            activate => { root.navigate(i); }
+        spacing: root.narrow ? 6px : 12px;
+        for page in [0, 1, 3, 6]: Tab {
+            width: State.en && page == 3 ? 120px : (root.narrow ? 78px : 86px);
+            label: root.labels[page];
+            selected: root.active-tab == page;
+            activate => { root.navigate(page); }
         }
     }
     HorizontalLayout {
         cross-axis-alignment: center;
-        x: root.width - self.width - 19px;
+        x: root.width - self.width - (root.narrow ? 12px : 19px);
         width: self.preferred-width;
-        spacing: 9px;
+        spacing: root.narrow ? 4px : 9px;
         WindowButton {
             label: @tr("Minimize");
             icon: @image-url("../icons/minimize.svg");

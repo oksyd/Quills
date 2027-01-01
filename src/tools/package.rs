@@ -188,12 +188,17 @@ pub fn build(binary: &Path, output: &Path) -> Result<()> {
             "resources/tatoeba-authors.txt",
             "usr/share/doc/quills/tatoeba-authors.txt",
         ),
-        (
-            "packaging/linux/manual.md",
-            "usr/share/doc/quills/manual.md",
-        ),
     ] {
         install(&root, dst, &fs::read(project.join(src))?, 0o644)?;
+    }
+    for file in ["metadata.json", "extension.js", "stylesheet.css"] {
+        let path = format!("quills@oksyd.github.io/{file}");
+        install(
+            &root,
+            &format!("usr/share/gnome-shell/extensions/{path}"),
+            &fs::read(project.join("packaging/linux").join(path))?,
+            0o644,
+        )?;
     }
     let resources = project.join("resources");
     let copyright = format!(

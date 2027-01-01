@@ -183,7 +183,10 @@ impl Dict {
                 file: absolute(file)?,
                 overwrite,
             },
-            Self::Search { query } => Request::Search { query },
+            Self::Search { query } => Request::Search {
+                query,
+                section: None,
+            },
             Self::Add {
                 text,
                 py,

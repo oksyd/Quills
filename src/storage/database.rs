@@ -1,4 +1,7 @@
-use super::{Phrase, Pref, Record, Reply, Request, Rows, Scope, Word, backup, migration, replicas};
+use super::{
+    Phrase, Pref, Record, Reply, Request, Rows, Scope, SearchSection, Word, backup, migration,
+    replicas,
+};
 use crate::{
     config::Config,
     engine::{
@@ -157,8 +160,8 @@ impl Database {
 
     pub fn execute(&mut self, request: Request, cfg: &Config) -> Result<Reply> {
         match request {
-            Request::Search { query } => {
-                let rows = read_rows(&self.conn, &query)?;
+            Request::Search { query, section } => {
+                let rows = search_rows(&self.conn, &query, section)?;
                 Reply::with(
                     tf!(
                         "Personal words: {} · Phrases: {} · Preferences: {}",
@@ -211,7 +214,16 @@ impl Database {
                 let device = &self.device;
                 let result = match request {
                     Request::Save(mut record) => {
-                        store(&tx, device, &mut record)?;
+                        if let Err(error) = store(&tx, device, &mut record) {
+                            if let Some(rusqlite::Error::SqliteFailure(code, _)) =
+                                error.downcast_ref()
+                                && code.extended_code.get()
+                                    == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                            {
+                                bail!(tr!("This entry already exists. Edit it from the list."));
+                            }
+                            return Err(error);
+                        }
                         Reply::with(tr!("Saved"), record.id())?
                     }
                     Request::Delete { id } => {
@@ -335,36 +347,57 @@ pub fn generation(db: &Connection) -> Result<u64> {
 }
 
 pub fn read_rows(db: &Connection, query: &str) -> Result<Rows> {
+    search_rows(db, query, None)
+}
+
+fn search_rows(db: &Connection, query: &str, section: Option<SearchSection>) -> Result<Rows> {
+    // Only settings requests are paged. One extra result indicates truncation.
+    let limit = section.map_or(i64::MAX as usize, |_| SearchSection::PAGE_SIZE + 1);
     let mut rows = Rows::default();
-    let mut words=db.prepare("SELECT id,text,py,weight,note FROM user_words WHERE instr(text,?1) OR instr(py,?1) ORDER BY text,py")?;
-    for row in words.query_map([query], |r| {
-        Ok(Word {
+    if section != Some(SearchSection::Words) {
+        let mut phrases = db.prepare(
+            "SELECT id,code,text,rank FROM user_phrases
+             WHERE instr(text,?1) OR instr(code,?1) ORDER BY code,rank,id LIMIT ?2",
+        )?;
+        let mut cursor = phrases.query(params![query, limit])?;
+        while let Some(r) = cursor.next()? {
+            let phrase = Phrase {
+                id: r.get(0)?,
+                code: r.get(1)?,
+                text: r.get(2)?,
+                rank: r.get(3)?,
+            };
+            phrase.validate()?;
+            rows.phrases.push(phrase);
+        }
+    }
+    if section == Some(SearchSection::Phrases) {
+        return Ok(rows);
+    }
+    let mut words = db.prepare(
+        "SELECT id,text,py,weight,note FROM user_words
+         WHERE instr(text,?1) OR instr(py,?1) ORDER BY text,py LIMIT ?2",
+    )?;
+    let mut words = words.query_and_then(params![query, limit], |r| -> Result<Word> {
+        let mut word = Word {
             id: r.get(0)?,
             text: r.get(1)?,
             py: r.get(2)?,
             weight: r.get(3)?,
             note: r.get(4)?,
-        })
-    })? {
-        let mut w = row?;
-        w.validate()?;
-        rows.words.push(w);
-    }
-    let mut phrases=db.prepare("SELECT id,code,text,rank FROM user_phrases WHERE instr(text,?1) OR instr(code,?1) ORDER BY code,rank,id")?;
-    for row in phrases.query_map([query], |r| {
-        Ok(Phrase {
-            id: r.get(0)?,
-            code: r.get(1)?,
-            text: r.get(2)?,
-            rank: r.get(3)?,
-        })
-    })? {
-        let p = row?;
-        p.validate()?;
-        rows.phrases.push(p);
-    }
-    let mut prefs=db.prepare("SELECT scheme,input,key,state FROM candidate_prefs WHERE instr(key,?1) OR instr(input,?1) ORDER BY scheme,input,key")?;
-    let mut cursor = prefs.query([query])?;
+        };
+        word.validate()?;
+        Ok(word)
+    })?;
+    // Give both words and rankings room, then fill unused space from the
+    // same word cursor. Neither query needs to count or load all matches.
+    let first = section.map_or(limit, |_| SearchSection::PAGE_SIZE / 2);
+    rows.words = words.by_ref().take(first).collect::<Result<_>>()?;
+    let mut prefs = db.prepare(
+        "SELECT scheme,input,key,state FROM candidate_prefs
+         WHERE instr(key,?1) OR instr(input,?1) ORDER BY scheme,input,key LIMIT ?2",
+    )?;
+    let mut cursor = prefs.query(params![query, limit - rows.words.len()])?;
     while let Some(r) = cursor.next()? {
         let p = Pref {
             scheme: r.get(0)?,
@@ -374,6 +407,9 @@ pub fn read_rows(db: &Connection, query: &str) -> Result<Rows> {
         };
         p.validate()?;
         rows.preferences.push(p);
+    }
+    for word in words.take(limit - rows.words.len() - rows.preferences.len()) {
+        rows.words.push(word?);
     }
     Ok(rows)
 }
