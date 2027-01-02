@@ -1,12 +1,25 @@
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import IBus from 'gi://IBus';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {getIBusManager} from 'resource:///org/gnome/shell/misc/ibusManager.js';
-import {getStyleVariant, layoutManager} from 'resource:///org/gnome/shell/ui/main.js';
+import {getStyleVariant, layoutManager, panel} from 'resource:///org/gnome/shell/ui/main.js';
 import {getInputSourceManager} from 'resource:///org/gnome/shell/ui/status/keyboard.js';
+
+const MODES = new Map([
+    ['翎简', '简体中文'],
+    ['翎繁', '繁體中文'],
+    ['翎英', 'English'],
+]);
+
+function modeSymbol(prop) {
+    if (prop?.get_key() !== 'InputMode')
+        return null;
+    const symbol = prop.get_symbol().get_text();
+    return MODES.has(symbol) ? symbol : null;
+}
 
 export default class QuillsCandidates extends Extension {
     enable() {
@@ -57,6 +70,7 @@ export default class QuillsCandidates extends Extension {
             }, this);
         };
         watchPanel();
+        this._addIndicator(settings);
         this._badge = new St.Label({style_class: 'quills-mode', visible: false});
         layoutManager.addTopChrome(this._badge);
         const reset = () => {
@@ -66,8 +80,7 @@ export default class QuillsCandidates extends Extension {
         // The extension may be enabled in the middle of a composition.
         const source = getInputSourceManager().currentSource;
         const initial = source?.id === 'quills' && source.properties?.get(0);
-        this._mode = initial && initial.get_key() === 'InputMode' && initial.get_sensitive()
-            ? initial.get_state() : null;
+        this._mode = initial && initial.get_sensitive() ? modeSymbol(initial) : null;
         // A focus change can restore an application preference. Use the
         // first update as a baseline and only announce subsequent switches.
         manager.connectObject(
@@ -78,13 +91,14 @@ export default class QuillsCandidates extends Extension {
             'property-updated', (_manager, engine, prop) => {
                 if (engine !== 'quills' || prop.get_key() !== 'InputMode')
                     return;
-                if (!prop.get_sensitive()) {
+                const mode = modeSymbol(prop);
+                if (!mode || !prop.get_sensitive()) {
                     reset();
                     return;
                 }
-                const mode = prop.get_state();
-                if (this._mode !== null && mode !== this._mode && !settings.high_contrast)
-                    this._showMode(mode === IBus.PropState.CHECKED ? '中文' : 'English');
+                if (this._mode !== null && mode !== this._mode &&
+                    !settings.high_contrast && !popup.visible)
+                    this._showMode(MODES.get(mode));
                 this._mode = mode;
             }, this);
         popup.connectObject('notify::visible', sync, this);
@@ -93,6 +107,46 @@ export default class QuillsCandidates extends Extension {
             'notify::color-scheme', sync,
             'notify::shell-color-scheme', sync, this);
         sync();
+    }
+
+    _addIndicator(settings) {
+        this._indicator = new St.BoxLayout({style_class: 'quills-indicator'});
+        this._indicator.add_child(new St.Icon({
+            gicon: new Gio.FileIcon({file: this.dir.get_child('quill-symbolic.svg')}),
+            icon_size: 16,
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+        this._script = new St.Label({y_align: Clutter.ActorAlign.CENTER});
+        this._indicator.add_child(this._script);
+
+        // Shell rebuilds its labels on keymap changes and shows the current
+        // one on every IBus property update. Keep its text and menu intact.
+        const sync = () => this._syncIndicator(!settings.high_contrast);
+        getInputSourceManager().connectObject(
+            'current-source-changed', sync,
+            'sources-changed', sync,
+            'keymap-changed', sync, this);
+        settings.connectObject('notify::high-contrast', sync, this);
+        sync();
+    }
+
+    _syncIndicator(enabled) {
+        const keyboard = panel.statusArea.keyboard;
+        const source = keyboard._getCurrentSource();
+        const native = source?.id === 'quills'
+            ? keyboard._indicatorLabels[keyboard._calculateSourceIndicatorIndex(source)] : null;
+        const mode = enabled && native && modeSymbol(source.properties?.get(0));
+        const parent = this._indicator.get_parent();
+        if (mode) {
+            this._script.text = mode.slice(1);
+            native.hide();
+            if (!parent)
+                keyboard._container.add_child(this._indicator);
+        } else if (parent) {
+            // Shell includes hidden children when sizing other input sources.
+            parent.remove_child(this._indicator);
+            native?.show();
+        }
     }
 
     _showMode(text) {
@@ -127,6 +181,12 @@ export default class QuillsCandidates extends Extension {
     }
 
     disable() {
+        getInputSourceManager().disconnectObject(this);
+        St.Settings.get().disconnectObject(this);
+        this._syncIndicator(false);
+        this._indicator.destroy();
+        this._indicator = null;
+        this._script = null;
         getIBusManager().disconnectObject(this);
         this._panel?.disconnectObject(this);
         this._panel = null;
@@ -135,7 +195,6 @@ export default class QuillsCandidates extends Extension {
         this._badge = null;
         this._mode = null;
         this._popup.disconnectObject(this);
-        St.Settings.get().disconnectObject(this);
         this._clear();
         this._page.destroy();
         this._page = null;

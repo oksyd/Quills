@@ -40,7 +40,7 @@ Choose full or double Pinyin. Mix initials and English terms in the same line. Q
 
 ## Typing
 
-Tap **Shift** or use the top bar to switch between Chinese (**翎**) and English (**英**). Switching to English keeps your selected words and inserts the remaining letters exactly as typed.
+Tap **Shift** or use the top bar to switch between Chinese and English. The top bar shows **翎简** for Simplified Chinese, **翎繁** for Traditional Chinese and **翎英** for English. Switching to English keeps your selected words and inserts the remaining letters exactly as typed.
 
 **Caps Lock** temporarily passes keys through to the application. Quills also passes keys through in fields marked for email addresses, URLs, numbers, phone numbers, dates or times.
 
@@ -76,7 +76,7 @@ In full Pinyin, use `v` for ü and an apostrophe to separate syllables. Spaces b
 
 Long candidate lists switch to a vertical layout across all pages. For a long or multiline candidate, open **Shift+F10 → Preview full text** and browse with **← / →**. The desktop controls popup placement.
 
-On GNOME Shell 50, turn on **Input → Candidates → Quills candidate style** for a silver highlight, compact spacing, page numbers and a brief indicator when switching languages. If GNOME hasn't detected the extension bundled with the DEB, sign out and back in. High contrast keeps the system style.
+On GNOME Shell 50, turn on **Input → Candidates → Quills candidate style** to replace **翎** with a monochrome quill. The extension also adds silver highlights, compact spacing, page numbers and brief mode hints. If GNOME hasn't detected the extension bundled with the DEB, sign out and back in. High contrast keeps the system style.
 
 ## Updates
 
@@ -89,5 +89,5 @@ For updates through an HTTP proxy, enter `host:port` or `http://host:port` witho
 ## Troubleshooting
 
 - **Quills is missing.** Sign out and back in, then search for it again under **Add Input Source**.
-- **Only English appears.** Select Quills, switch to **翎** and check **General → Pinyin conversion**.
+- **Only English appears.** Select Quills, switch to **简** or **繁** and check **General → Pinyin conversion**.
 - **Still stuck?** Open **About → Diagnostics** or run `quills doctor`. Use `quills --help` for CLI commands.

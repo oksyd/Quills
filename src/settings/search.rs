@@ -88,7 +88,7 @@ const INDEX: &[Entry] = &[
         Input,
         "style",
         "Quills candidate style",
-        "gnome shell extension silver theme"
+        "gnome shell extension silver theme top bar indicator quill"
     ),
     entry!(
         Input,
@@ -294,6 +294,8 @@ mod tests {
             ("[]", "paging"),
             ("shuangpin", "scheme"),
             ("深色", "appearance"),
+            ("顶栏", "style"),
+            ("top bar", "style"),
             ("SHIFT", "shortcuts"),
             ("快捷短语", "phrases"),
             ("extra paging", "paging"),

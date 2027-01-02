@@ -236,8 +236,8 @@ msgid "GNOME has locked this extension."
 msgstr "GNOME 已锁定此扩展。"
 
 msgctxt "CandidateSettings"
-msgid "High contrast is on. Candidates use the system style."
-msgstr "高对比度已开启，候选框沿用系统样式。"
+msgid "High contrast keeps the system style for candidates and the top bar."
+msgstr "高对比度已开启，候选框和顶栏沿用系统样式。"
 
 msgctxt "CandidateSettings"
 msgid "Horizontal"
@@ -272,8 +272,8 @@ msgid "Page Up and Page Down still work."
 msgstr "仍可用 Page Up 和 Page Down 翻页。"
 
 msgctxt "CandidateSettings"
-msgid "Silver highlights, page numbers and brief mode indicators."
-msgstr "使用银色高亮，显示页码，切换中英文时短暂提示。"
+msgid "Silver highlights, page numbers, a top bar quill and brief mode hints."
+msgstr "候选框显示银色高亮和页码，顶栏显示羽毛笔，切换模式时短暂提示。"
 
 msgctxt "CandidateSettings"
 msgid "“{}” already pages in the opposite direction. Check Shortcuts."

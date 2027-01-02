@@ -1,7 +1,7 @@
 {
     "uuid": "quills@oksyd.github.io",
     "name": "Quills Candidates",
-    "description": "Show page numbers in the native Quills candidate popup and briefly display input mode changes.",
+    "description": "Show a quill and the current input mode in the top bar, add candidate page numbers and briefly display mode changes.",
     "shell-version": ["50"],
     "url": "https://github.com/oksyd/Quills"
 }

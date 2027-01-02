@@ -218,7 +218,7 @@ fn learning_app(session: &Session, writable: bool) -> Option<&str> {
         .filter(|_| session.config().learning && session.input_enabled() && !session.no_learning)
 }
 
-fn properties(session: &Session, writable: bool) -> (Value, Vec<Value>) {
+fn properties(session: &Session, writable: bool, refresh_app: bool) -> (Value, Vec<Value>) {
     let enabled = session.input_enabled();
     let app = editable_app(session, writable);
     let learning = learning_app(session, writable);
@@ -250,20 +250,18 @@ fn properties(session: &Session, writable: bool) -> (Value, Vec<Value>) {
             ))
         };
     let chinese = enabled && session.mode == Mode::Chinese;
-    let mode = property(
-        INPUT_MODE,
-        tr!("Chinese"),
-        chinese,
-        if chinese { "翎" } else { "英" },
-        vec![],
-    );
-    let mut props = vec![mode.clone()];
+    // Shell accepts at most two graphemes. Keep the brand in the native
+    // indicator and let the extension replace it with the symbolic quill.
+    let symbol = match (chinese, session.traditional) {
+        (false, _) => "翎英",
+        (true, false) => "翎简",
+        (true, true) => "翎繁",
+    };
+    let mode = property(INPUT_MODE, tr!("Chinese"), chinese, symbol, vec![]);
+    let title = tr!("Traditional Chinese");
+    let script = property("traditional", title, session.traditional, title, vec![]);
+    let mut props = vec![mode.clone(), script.clone()];
     for (key, title, active) in [
-        (
-            "traditional",
-            tr!("Traditional Chinese"),
-            session.traditional,
-        ),
         (
             "punctuation",
             tr!("Chinese punctuation"),
@@ -304,9 +302,15 @@ fn properties(session: &Session, writable: bool) -> (Value, Vec<Value>) {
     props.push(submenu.clone());
     let settings = tr!("Quills Settings");
     props.push(property("settings", settings, false, settings, vec![]));
-    let mut updates = vec![mode, pause, submenu];
-    if app.is_some() {
-        updates.extend(choices);
+    // Shell keeps the first registration. Update the indicator and script
+    // switch together even when the Chinese/English toggle stays checked.
+    let mut updates = vec![mode, script];
+    if refresh_app {
+        updates.extend([pause, submenu]);
+        // IBusProperty.update() doesn't update the child radio buttons.
+        if app.is_some() {
+            updates.extend(choices);
+        }
     }
     (property_list(props), updates)
 }
@@ -466,15 +470,10 @@ impl Context {
         Ok(())
     }
     async fn menu(&self, e: &SignalEmitter<'_>, refresh_app: bool) -> zbus::Result<()> {
-        let (menu, updates) = properties(&self.session, self.service.writable());
+        let (menu, updates) = properties(&self.session, self.service.writable(), refresh_app);
         e.emit(ENGINE, "RegisterProperties", &(menu,)).await?;
-        // Shell keeps the first registration. IBusProperty.update() updates
-        // the parent label and visibility but not its child radio buttons.
         for property in updates {
             e.emit(ENGINE, "UpdateProperty", &(property,)).await?;
-            if !refresh_app {
-                break;
-            }
         }
         Ok(())
     }
@@ -674,6 +673,7 @@ impl Engine {
             .as_millis() as u64;
         let previous = ctx.session.composing();
         let old_mode = ctx.session.mode;
+        let old_script = ctx.session.traditional;
         let was_private = ctx.session.private();
         ctx.session.read_only = !ctx.service.writable();
         ctx.sync_learning();
@@ -703,11 +703,13 @@ impl Engine {
             ctx.remember();
         }
         if previous && !ctx.session.composing() {
-            // An app rule changed during conversion. Apply it only after
-            // the current text has been committed or cancelled.
+            // Script and app changes wait for the current composition to end.
             ctx.session.update(&snap);
         }
-        if action.mode_changed || old_mode != ctx.session.mode {
+        if action.mode_changed
+            || old_mode != ctx.session.mode
+            || old_script != ctx.session.traditional
+        {
             ctx.menu(
                 e,
                 !action.mode_changed || was_private != ctx.session.private(),
@@ -1273,6 +1275,25 @@ mod tests {
     }
 
     #[test]
+    fn direct_fields_temporarily_disable_the_mode_indicator() {
+        let mut session = Session::new(&crate::engine::fixture());
+        for (traditional, chinese) in [(false, "翎简"), (true, "翎繁")] {
+            session.traditional = traditional;
+            for direct in [false, true, false] {
+                session.set_content(direct, direct);
+                let (_, updates) = properties(&session, true, true);
+                let Variant::Structure(mode) = &updates[0] else {
+                    panic!("expected an IBus property");
+                };
+                assert_eq!(mode.fields()[7], Variant::Bool(!direct));
+                assert_eq!(mode.fields()[9], Variant::U32(u32::from(!direct)));
+                let symbol = if direct { "翎英" } else { chinese };
+                assert_eq!(mode.fields()[11], Variant::new(text(symbol)));
+            }
+        }
+    }
+
+    #[test]
     fn signatures() {
         let s = Session::new(&crate::engine::fixture());
         assert_eq!(text("你好").value_signature().to_string(), "(sa{sv}sv)");
@@ -1280,7 +1301,7 @@ mod tests {
             lookup(&s).value_signature().to_string(),
             "(sa{sv}uubbiavav)"
         );
-        let (menu, updates) = properties(&s, true);
+        let (menu, updates) = properties(&s, true, true);
         assert_eq!(menu.value_signature().to_string(), "(sa{sv}av)");
         assert_eq!(
             updates[0].value_signature().to_string(),

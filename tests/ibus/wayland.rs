@@ -9,8 +9,8 @@ const DISPLAY: &str = "wayland-quills-test";
 const CANDIDATES: &str = "quills@oksyd.github.io";
 const PROBE: &str = "geometry@quills.test";
 
-// Shell owns the native popup. Observe its stage coordinates in the private
-// test session only. The probe records no text and is never installed.
+// Observe Shell's own actors only in the private session. The probe never
+// reads editor or candidate text and is never installed.
 fn install_probe(extensions: &Path) -> Result<()> {
     let dir = extensions.join(PROBE);
     fs::create_dir(&dir)?;
@@ -27,7 +27,7 @@ fn install_probe(extensions: &Path) -> Result<()> {
         r#"
         import GLib from 'gi://GLib';
         import {getIBusManager} from 'resource:///org/gnome/shell/misc/ibusManager.js';
-        import {layoutManager, overview} from 'resource:///org/gnome/shell/ui/main.js';
+        import {layoutManager, overview, panel} from 'resource:///org/gnome/shell/ui/main.js';
         export default class Geometry {
             enable() {
                 const popup = getIBusManager()._candidatePopup;
@@ -58,7 +58,13 @@ fn install_probe(extensions: &Path) -> Result<()> {
                             a => a.mapped && a.has_style_class_name?.('quills-mode'));
                         const page = popup._candidateArea._buttonBox.get_children().find(
                             a => a.mapped && a.has_style_class_name?.('quills-page'));
+                        const bar = panel.statusArea.keyboard._container.get_children()
+                            .filter(a => a.mapped);
+                        const indicator = bar.map(a => a.text ?? a.get_last_child()?.text);
+                        const icon = bar[0]?.get_first_child();
                         const snapshot = JSON.stringify({
+                            indicator, quill: !!(icon?.mapped && icon.is_symbolic),
+                            width: bar[0]?.width ?? 0,
                             mode: badge?.text ?? null,
                             page: page?.text ?? null,
                             opens, visible: popup.mapped, caret: rect(caret), popup: rect(popup),
@@ -83,6 +89,9 @@ fn install_probe(extensions: &Path) -> Result<()> {
 
 #[derive(Debug, serde::Deserialize)]
 struct Geometry {
+    indicator: Vec<String>,
+    quill: bool,
+    width: f64,
     mode: Option<String>,
     page: Option<String>,
     opens: usize,
@@ -97,6 +106,67 @@ struct Geometry {
 async fn snapshot(dir: &Path) -> Result<Geometry> {
     sleep(Duration::from_millis(180)).await;
     Ok(serde_json::from_slice(&fs::read(dir.join("geometry"))?)?)
+}
+
+async fn indicator(dir: &Path, text: &str, quill: bool) -> Result<Geometry> {
+    let g = snapshot(dir).await?;
+    ensure!(
+        g.indicator == [text] && g.quill == quill && g.width > 0.,
+        "{g:?}"
+    );
+    Ok(g)
+}
+
+async fn check_modes(seat: &Seat, dir: &Path) -> Result<()> {
+    let initial = indicator(dir, "简", true).await?;
+    assert_eq!(initial.mode, None);
+    for (script, hint) in [("繁", "繁體中文"), ("简", "简体中文")] {
+        // Sample before the brief hint times out, including script-only changes.
+        seat.edge(0xffe3, true).await?;
+        seat.key(b';'.into()).await?;
+        seat.edge(0xffe3, false).await?;
+        let chinese = indicator(dir, script, true).await?;
+        assert_eq!(chinese.mode.as_deref(), Some(hint));
+        assert_eq!(chinese.width, initial.width);
+        seat.key(0xffe1).await?;
+        let english = indicator(dir, "英", true).await?;
+        assert_eq!(english.mode.as_deref(), Some("English"));
+        assert_eq!(english.width, initial.width);
+        seat.key(0xffe2).await?;
+        let restored = indicator(dir, script, true).await?;
+        assert_eq!(restored.mode.as_deref(), Some(hint));
+    }
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(snapshot(dir).await?.mode, None);
+
+    // The extension must leave the US layout and high contrast alone.
+    seat.shortcut(&[0xffeb], b' '.into()).await?;
+    indicator(dir, "en", false).await?;
+    seat.shortcut(&[0xffeb], b' '.into()).await?;
+    indicator(dir, "简", true).await?;
+    for (contrast, text) in [(true, "翎简"), (false, "简")] {
+        ensure!(
+            desktop("gsettings", dir)
+                .args([
+                    "set",
+                    "org.gnome.desktop.a11y.interface",
+                    "high-contrast",
+                    &contrast.to_string(),
+                ])
+                .status()?
+                .success()
+        );
+        indicator(dir, text, !contrast).await?;
+    }
+    seat.key(0xffe1).await?;
+    seat.key(0xffe1).await?;
+    seat.key(b'n'.into()).await?;
+    let typing = snapshot(dir).await?;
+    ensure!(
+        typing.visible && typing.mode.is_none(),
+        "mode hint over candidates"
+    );
+    seat.key(0xff1b).await
 }
 
 async fn geometry(dir: &Path, monitor_width: f64) -> Result<Geometry> {
@@ -466,7 +536,7 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         if test_extension {
             fs::write(
                 dir.join("cfg/quills/config.toml"),
-                "learning = false\npage_size = 9\n",
+                "learning = false\npage_size = 9\n[shortcuts]\nmode = 'Shift'\ntraditional = 'Ctrl+;'\n",
             )?;
             let extensions = dir.join("share/gnome-shell/extensions");
             fs::create_dir_all(&extensions)?;
@@ -578,6 +648,7 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             seat.shortcut(&[0xffe3], 0xff57).await?; // End of the last long line.
             seat.type_ascii(b"ni").await?;
             let before = geometry(dir, 1920.).await?;
+            assert_eq!(before.indicator, ["翎简"]);
             ensure!(
                 before.caret[0] >= 1860. && before.caret[1] >= 1380.,
                 "missed the bottom right corner {before:?}"
@@ -594,6 +665,7 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             seat.key(0xff1b).await?;
             ensure!(!snapshot(dir).await?.visible, "Esc left a stale popup");
             seat.set_extension(CANDIDATES, true).await?;
+            indicator(dir, "简", true).await?;
             seat.type_ascii(b"ni").await?;
             let first = geometry(dir, 1920.).await?;
             // The lexicon can change the number of available candidates.
@@ -612,7 +684,7 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             assert_eq!(first.popup, second.popup);
             seat.key(0xff1b).await?;
             seat.set_extension(CANDIDATES, false).await?;
-            assert!(snapshot(dir).await?.page.is_none());
+            assert!(indicator(dir, "翎简", false).await?.page.is_none());
             app_search(&seat, dir, 1920.).await?;
             seat.shortcut(&[0xffe3], b'a'.into()).await?;
             seat.key(0xff08).await?;
@@ -632,22 +704,7 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好"]).await?;
         if test_extension {
-            assert_eq!(snapshot(dir).await?.mode, None);
-            seat.key(0xffe1).await?;
-            assert_eq!(snapshot(dir).await?.mode.as_deref(), Some("English"));
-            seat.key(0xffe2).await?;
-            assert_eq!(snapshot(dir).await?.mode.as_deref(), Some("中文"));
-            sleep(Duration::from_millis(500)).await;
-            assert_eq!(snapshot(dir).await?.mode, None);
-            seat.key(0xffe1).await?;
-            seat.key(0xffe1).await?;
-            seat.key(b'n'.into()).await?;
-            let typing = snapshot(dir).await?;
-            ensure!(
-                typing.visible && typing.mode.is_none(),
-                "mode hint over candidates"
-            );
-            seat.key(0xff1b).await?;
+            check_modes(&seat, dir).await?;
         }
         set_scale(dir, "1.5")?;
         sleep(Duration::from_millis(300)).await;

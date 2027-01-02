@@ -212,7 +212,12 @@ fn build(binary: &Path, output: &Path) -> Result<()> {
     ] {
         install(&root, dst, &fs::read(project.join(src))?, 0o644)?;
     }
-    for file in ["metadata.json", "extension.js", "stylesheet.css"] {
+    for file in [
+        "metadata.json",
+        "extension.js",
+        "stylesheet.css",
+        "quill-symbolic.svg",
+    ] {
         let path = format!("quills@oksyd.github.io/{file}");
         install(
             &root,

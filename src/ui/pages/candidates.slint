@@ -167,9 +167,9 @@ export component CandidateSettings inherits VerticalLayout {
             : root.issue == StyleIssue.locked ? @tr("GNOME has locked this extension.")
             : root.issue == StyleIssue.outdated ? @tr("This extension is incompatible with your GNOME version.")
             : root.issue == StyleIssue.failed ? @tr("Check the Quills error in the GNOME Extensions app.")
-            : root.issue == StyleIssue.high-contrast ? @tr("High contrast is on. Candidates use the system style.")
+            : root.issue == StyleIssue.high-contrast ? @tr("High contrast keeps the system style for candidates and the top bar.")
             : root.issue == StyleIssue.rejected ? @tr("GNOME could not change the style. Try again.")
-            : @tr("Silver highlights, page numbers and brief mode indicators.");
+            : @tr("Silver highlights, page numbers, a top bar quill and brief mode hints.");
         PowerSwitch {
             label: parent.label;
             accessible-description: parent.caption;

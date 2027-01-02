@@ -807,25 +807,40 @@ async fn input_mode_indicator_follows_shift_and_menu_activation() -> Result<()> 
         .call("SetCapabilities", &(1u32 | 2 | 4 | 8 | 16,))
         .await?;
     let mut updates = ctx.receive_signal("UpdateProperty").await?;
-    for (symbol, checked) in [("英", 0u32), ("翎", 1)] {
-        if checked == 0 {
-            for &c in b"nihao" {
-                assert!(process(&rig.bus, &rig.ctx, c.into()).await?);
-            }
-            let mut stream = zbus::MessageStream::from(&rig.bus);
-            for state in [0u32, (1 << 30) | 1] {
-                let handled: bool = ctx
-                    .call("ProcessKeyEvent", &(0xffe1u32, 0u32, state))
-                    .await?;
-                assert_eq!(handled, state != 0);
-            }
-            expect_commit(&rig.ctx, &mut stream, "nihao").await?;
-            assert!(!process(&rig.bus, &rig.ctx, b'a'.into()).await?);
-        } else {
-            let (): () = ctx
-                .call("PropertyActivate", &("InputMode", checked))
-                .await?;
-        }
+    for &c in b"nihao" {
+        assert!(process(&rig.bus, &rig.ctx, c.into()).await?);
+    }
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    for state in [0u32, (1 << 30) | 1] {
+        let handled: bool = ctx
+            .call("ProcessKeyEvent", &(0xffe1u32, 0u32, state))
+            .await?;
+        assert_eq!(handled, state != 0);
+    }
+    expect_commit(&rig.ctx, &mut stream, "nihao").await?;
+    assert!(!process(&rig.bus, &rig.ctx, b'a'.into()).await?);
+    expect_input_mode(&mut updates, "翎英", 0, 0).await?;
+    for (key, state, symbol, chinese, traditional) in [
+        ("InputMode", 1u32, "翎简", 1, 0),
+        ("traditional", 1, "翎繁", 1, 1),
+        ("InputMode", 0, "翎英", 0, 1),
+        ("InputMode", 1, "翎繁", 1, 1),
+        ("traditional", 0, "翎简", 1, 0),
+    ] {
+        let (): () = ctx.call("PropertyActivate", &(key, state)).await?;
+        expect_input_mode(&mut updates, symbol, chinese, traditional).await?;
+    }
+    Ok(())
+}
+
+async fn expect_input_mode(
+    updates: &mut zbus::proxy::SignalStream<'_>,
+    symbol: &str,
+    chinese: u32,
+    traditional: u32,
+) -> Result<()> {
+    let mut seen_mode = false;
+    loop {
         let update = timeout(Duration::from_secs(2), updates.next())
             .await?
             .context("missing input mode update")?;
@@ -833,8 +848,16 @@ async fn input_mode_indicator_follows_shift_and_menu_activation() -> Result<()> 
         let Variant::Structure(prop) = body.deserialize()? else {
             anyhow::bail!("expected an IBus property");
         };
-        assert_eq!(prop.fields()[2], Variant::from("InputMode"));
-        assert_eq!(prop.fields()[9], Variant::U32(checked));
+        if prop.fields()[2] == Variant::from("traditional") {
+            assert!(seen_mode);
+            assert_eq!(prop.fields()[9], Variant::U32(traditional));
+            return Ok(());
+        }
+        // App menu properties can follow a focus or settings update.
+        if prop.fields()[2] != Variant::from("InputMode") {
+            continue;
+        }
+        assert_eq!(prop.fields()[9], Variant::U32(chinese));
         let Variant::Variant(value) = &prop.fields()[11] else {
             anyhow::bail!("missing IBus symbol");
         };
@@ -842,8 +865,46 @@ async fn input_mode_indicator_follows_shift_and_menu_activation() -> Result<()> 
             anyhow::bail!("expected IBusText");
         };
         assert_eq!(text.fields()[2], Variant::from(symbol));
+        seen_mode = true;
     }
-    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn input_mode_indicator_follows_deferred_settings_shortcuts_and_focus() -> Result<()> {
+    let rig = launch(false).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let (): () = ctx
+        .call("SetCapabilities", &(1u32 | 2 | 4 | 8 | 16,))
+        .await?;
+    let mut updates = ctx.receive_signal("UpdateProperty").await?;
+    assert!(process(&rig.bus, &rig.ctx, b'n'.into()).await?);
+    let dir = rig.tmp.path();
+    let file = dir.join("script.toml");
+    fs::write(
+        &file,
+        "learning = false\ntraditional = true\n[shortcuts]\ntraditional = 'Ctrl+t'\n",
+    )?;
+    assert!(
+        isolated(BINARY, dir)
+            .arg("config")
+            .arg(file)
+            .output()?
+            .status
+            .success()
+    );
+    // Keep the script of the active preedit until it is cancelled.
+    expect_input_mode(&mut updates, "翎简", 1, 0).await?;
+    assert!(process(&rig.bus, &rig.ctx, 0xff1b).await?);
+    expect_input_mode(&mut updates, "翎繁", 1, 1).await?;
+    let handled: bool = ctx
+        .call("ProcessKeyEvent", &(u32::from(b't'), 0u32, 4u32))
+        .await?;
+    assert!(handled);
+    expect_input_mode(&mut updates, "翎简", 1, 0).await?;
+    let (): () = ctx.call("FocusOut", &()).await?;
+    let (): () = ctx.call("FocusIn", &()).await?;
+    expect_input_mode(&mut updates, "翎繁", 1, 1).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
