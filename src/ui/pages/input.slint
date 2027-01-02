@@ -161,6 +161,9 @@ export component InputPage inherits VerticalLayout {
                 ResetGroup { group: InputGroup.shortcuts; }
             }
             Shortcuts {}
+            Line {}
+            Help { text: @tr("Shift+Enter for plain text · Shift+F10 for candidate actions · Shift+Esc to undo ranking changes"); }
+            Help { text: @tr("Use Shift+↑/↓ to move by syllable, Shift+Backspace/Delete to erase, or Shift+←/→ to edit a word."); }
         }
         Line {}
         OptionRow {

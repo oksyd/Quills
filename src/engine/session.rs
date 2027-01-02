@@ -1,5 +1,6 @@
 mod adaptation;
 mod menu;
+mod preedit;
 mod revision;
 
 use super::{
@@ -9,7 +10,8 @@ use super::{
     technical,
 };
 use crate::config::{self, Mode, Scheme, ShortcutKey};
-pub use menu::CandidateMenu;
+pub use menu::{CandidateMenu, EditResult, PendingEdit};
+pub use preedit::Preedit;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +45,7 @@ pub struct Action {
     pub commit: Option<String>,
     pub learned: Vec<String>,
     pub mode_changed: bool,
-    pub edit: Option<Box<CandidateEdit>>,
+    pub edit: Option<Arc<PendingEdit>>,
 }
 
 impl Action {
@@ -86,18 +88,22 @@ pub struct Session {
     last_digit: bool,
     paging_period: bool,
     after_han: bool,
+    quotes: Quotes,
     context: String,
     recent: adaptation::Recent,
     locked: Vec<Locked>,
     input: String,
     conversion: Conversion,
+    // A change to private mode protects the entire unfinished composition,
+    // even if the user turns it off again before committing.
+    private_composition: bool,
     cursor: usize,
     pub candidates: Vec<Candidate>,
     pub highlight: usize,
     pub menu: Option<CandidateMenu>,
     revision: Option<revision::Revision>,
     undo: Option<Box<CandidateEdit>>,
-    saving: bool,
+    saving: Option<Arc<PendingEdit>>,
     pub hint: Option<&'static str>,
     pub read_only: bool,
     pub manual_privacy: bool,
@@ -124,18 +130,20 @@ impl Session {
             last_digit: false,
             paging_period: false,
             after_han: false,
+            quotes: Quotes::default(),
             context: String::new(),
             recent: Default::default(),
             locked: vec![],
             input: String::new(),
             conversion: Conversion::Pinyin,
+            private_composition: false,
             cursor: 0,
             candidates: vec![],
             highlight: 0,
             menu: None,
             revision: None,
             undo: None,
-            saving: false,
+            saving: None,
             hint: None,
             read_only: false,
             manual_privacy: false,
@@ -183,6 +191,11 @@ impl Session {
     }
 
     pub fn reset(&mut self) {
+        self.quotes = Quotes::default();
+        self.reset_input();
+    }
+
+    fn reset_input(&mut self) {
         self.cancel();
         self.shift = None;
         self.last_digit = false;
@@ -198,6 +211,7 @@ impl Session {
         self.locked.clear();
         self.input.clear();
         self.conversion = Conversion::Pinyin;
+        self.private_composition = false;
         self.cursor = 0;
         self.decoder.reset();
         self.candidates.clear();
@@ -212,6 +226,9 @@ impl Session {
     }
 
     pub fn private(&self) -> bool {
+        self.private_composition || self.privacy_enabled()
+    }
+    pub fn privacy_enabled(&self) -> bool {
         self.sensitive || self.private_field || self.manual_privacy || self.snapshot.config.privacy
     }
     fn personal_writable(&self) -> bool {
@@ -290,7 +307,7 @@ impl Session {
         self.hint = None;
         self.menu = None;
         self.undo = None;
-        self.saving = false;
+        self.saving = None;
     }
 
     fn conversion_snapshot(&self) -> Snapshot {
@@ -301,11 +318,27 @@ impl Session {
         snap
     }
 
+    fn toggle_literal(&mut self, now: u64) -> Action {
+        self.revision = None;
+        self.conversion = if self.conversion == Conversion::Literal {
+            Conversion::Pinyin
+        } else {
+            Conversion::Literal
+        };
+        self.decoder.reset();
+        self.refresh(now);
+        Action::consumed()
+    }
+
     fn refresh(&mut self, now: u64) {
+        if !self.composing() {
+            self.cancel();
+            return;
+        }
         self.invalidate_choices();
         if self.conversion == Conversion::Literal && !self.input.is_empty() {
             self.candidates.clear();
-            self.hint = Some(tr!("Original text · Enter to insert"));
+            self.hint = Some(tr!("Plain text · Enter to insert · Shift+Enter to go back"));
             return;
         }
         let prefix = if self.locked.is_empty() {
@@ -388,9 +421,20 @@ impl Session {
         Action::consumed()
     }
 
-    pub fn toggle(&mut self, which: &str) {
+    pub fn toggle(&mut self, which: &str, now: u64) -> Action {
+        if !self.focused || !self.can_switch_mode() {
+            return Action::default();
+        }
+        let mut action = Action {
+            mode_changed: true,
+            ..Action::consumed()
+        };
         match which {
             "mode" => {
+                // Never commit a highlighted candidate or a word preview.
+                if self.composing() {
+                    action.commit = Some(self.selected() + &self.input);
+                }
                 self.mode = if self.mode == Mode::Chinese {
                     Mode::English
                 } else {
@@ -399,14 +443,34 @@ impl Session {
                 if self.snapshot.config.remember && self.app.is_some() && !self.private() {
                     self.remembered = Some(self.mode);
                 }
+                // A quoted phrase may include words typed in English.
+                self.reset_input();
             }
-            "privacy" => self.manual_privacy = !self.manual_privacy,
-            "traditional" => self.traditional = !self.traditional,
-            "punctuation" => self.punctuation = !self.punctuation,
+            "privacy" | "traditional" => {
+                if which == "privacy" {
+                    self.manual_privacy = !self.manual_privacy;
+                    self.private_composition = self.composing();
+                    self.context.clear();
+                    self.recent = Default::default();
+                } else {
+                    self.traditional = !self.traditional;
+                }
+                if self.composing() {
+                    self.revision = None;
+                    self.decoder.reset();
+                    self.refresh(now);
+                }
+            }
+            "punctuation" => {
+                self.punctuation = !self.punctuation;
+                self.quotes = Quotes::default();
+            }
             "full_width" => self.full_width = !self.full_width,
-            _ => return,
+            _ => return Action::default(),
         }
-        self.reset();
+        self.shift = None;
+        self.paging_period = false;
+        action
     }
     pub fn update(&mut self, snapshot: &Snapshot) {
         if snapshot.revision != self.snapshot.revision {
@@ -436,6 +500,7 @@ impl Session {
             }
             if new.chinese_punctuation != old.chinese_punctuation {
                 self.punctuation = new.chinese_punctuation;
+                self.quotes = Quotes::default();
             }
             if new.full_width != old.full_width {
                 self.full_width = new.full_width;
@@ -460,6 +525,9 @@ impl Session {
         let active = self.composing();
         let is_shift = matches!(key, Key::ShiftDown | Key::ShiftUp);
         let paging_period = !is_shift && std::mem::take(&mut self.paging_period);
+        if key == Key::Enter && mods == 1 && !self.input.is_empty() {
+            return self.toggle_literal(now);
+        }
         if active
             && !is_shift
             && self.revision.is_none()
@@ -469,8 +537,7 @@ impl Session {
         }
         // Keep the displayed numbering if the user has already navigated
         // away by the time a background write finishes.
-        if self.saving && !is_shift {
-            self.saving = false;
+        if !is_shift && self.saving.take().is_some() {
             self.hint = None;
         }
         let combo = match key {
@@ -531,20 +598,12 @@ impl Session {
                 }
             }
             if let Some((name, _)) = map.iter().find(|(action, value)| {
-                (!active || action.as_str() == "mode")
+                (!active || action.as_str() == "mode" || binding.1 != ShortcutKey::Shift)
                     && !matches!(action.as_str(), "page_up" | "page_down")
                     && config::shortcut(value) == Some(binding)
             }) {
                 let name = name.clone();
-                // Switching languages keeps confirmed words and inserts the
-                // remaining spelling verbatim, even during a candidate preview.
-                let commit = active.then(|| self.selected() + &self.input);
-                self.toggle(&name);
-                return Action {
-                    commit,
-                    mode_changed: true,
-                    ..Action::consumed()
-                };
+                return self.toggle(&name, now);
             }
         }
         // A Shift edge isn't a text boundary. In particular, on a US
@@ -554,10 +613,18 @@ impl Session {
         }
         let previous_digit = std::mem::take(&mut self.last_digit);
         let after_han = std::mem::take(&mut self.after_han);
+        if !active && key == Key::Enter && mods & !1 == 0 {
+            self.quotes = Quotes::default();
+        }
         if mods & !1 != 0 || self.mode == Mode::English {
             return Action::default();
         }
         if active && let Some(action) = self.revision_key(key, mods, now) {
+            return action;
+        }
+        if mods == 1
+            && let Some(action) = self.edit_syllable(key, now)
+        {
             return action;
         }
         let technical = self.snapshot.config.technical && self.revision.is_none();
@@ -622,17 +689,8 @@ impl Session {
             {
                 return self.insert(c, now);
             }
-            let mapped = if self.punctuation {
-                punctuation(c)
-            } else {
-                None
-            };
-            let mapped = mapped.or_else(|| self.full_width.then(|| full_width(c)).flatten());
-            if c.is_ascii_punctuation() && active {
-                return self.confirm(self.highlight, &mapped.unwrap_or(c).to_string(), now, false);
-            }
-            if let Some(p) = mapped {
-                return Action::submit(p.to_string());
+            if c.is_ascii_punctuation() {
+                return self.punctuate(c, now);
             }
         }
         if !active {
@@ -642,7 +700,7 @@ impl Session {
             return Action::default();
         }
         let n = self.candidates.len();
-        if self.revision.is_none() {
+        if self.revision.is_none() && self.conversion != Conversion::Literal {
             self.hint = None;
         }
         match key {
@@ -650,6 +708,9 @@ impl Session {
                 return self.finish(self.selected() + &self.input, " ", false);
             }
             Key::Space => return self.confirm(self.highlight, "", now, self.highlight > 0),
+            Key::Enter if self.conversion == Conversion::Literal => {
+                return self.finish(self.selected() + &self.input, "", false);
+            }
             Key::Enter => {
                 let mut raw: String = self.locked.iter().map(|l| l.original.as_str()).collect();
                 raw.push_str(&self.input);
@@ -689,8 +750,37 @@ impl Session {
         Action::consumed()
     }
 
+    fn punctuate(&mut self, c: char, now: u64) -> Action {
+        let mut buf = [0; 4];
+        let mark = if self.punctuation
+            && let Some(mark) = self.quotes.punctuation(c)
+        {
+            mark
+        } else if self.full_width {
+            full_width(c).unwrap().encode_utf8(&mut buf)
+        } else if self.composing() {
+            c.encode_utf8(&mut buf)
+        } else {
+            return Action::default();
+        };
+        let action = if self.composing() {
+            self.confirm(self.highlight, mark, now, false)
+        } else {
+            Action::submit(mark.into())
+        };
+        // A partial match can reject punctuation. Advance only on insertion.
+        if self.punctuation && action.commit.is_some() {
+            match c {
+                '"' => self.quotes.double = !self.quotes.double,
+                '\'' => self.quotes.single = !self.quotes.single,
+                _ => {}
+            }
+        }
+        action
+    }
+
     fn turn_page(&mut self, next: bool) -> Action {
-        if self.revision.is_none() {
+        if self.revision.is_none() && self.conversion != Conversion::Literal {
             self.hint = None;
         }
         let n = self.candidates.len();
@@ -712,24 +802,39 @@ impl Session {
     }
 }
 
-fn punctuation(c: char) -> Option<char> {
-    Some(match c {
-        ',' => '，',
-        '.' => '。',
-        '!' => '！',
-        '?' => '？',
-        ':' => '：',
-        ';' => '；',
-        '(' => '（',
-        ')' => '）',
-        '[' => '【',
-        ']' => '】',
-        '<' => '《',
-        '>' => '》',
-        '\\' => '、',
-        _ => return None,
-    })
+#[derive(Default)]
+struct Quotes {
+    double: bool,
+    single: bool,
 }
+
+impl Quotes {
+    fn punctuation(&self, c: char) -> Option<&'static str> {
+        Some(match c {
+            ',' => "，",
+            '.' => "。",
+            '!' => "！",
+            '?' => "？",
+            ':' => "：",
+            ';' => "；",
+            '(' => "（",
+            ')' => "）",
+            '[' => "【",
+            ']' => "】",
+            '<' => "《",
+            '>' => "》",
+            '\\' => "、",
+            '"' if self.double => "”",
+            '"' => "“",
+            '\'' if self.single => "’",
+            '\'' => "‘",
+            '^' => "……",
+            '_' => "——",
+            _ => return None,
+        })
+    }
+}
+
 fn full_width(c: char) -> Option<char> {
     c.is_ascii_graphic()
         .then(|| char::from_u32(c as u32 + 0xfee0))
@@ -743,6 +848,13 @@ mod tests {
     fn key(s: &mut Session, k: Key) -> Action {
         let snap = s.snapshot.clone();
         s.handle(k, 0, 2000, &snap)
+    }
+    fn shifted(s: &mut Session, k: Key) -> Action {
+        let snap = s.snapshot.clone();
+        assert!(!s.handle(Key::ShiftDown, 0, 2000, &snap).handled);
+        let result = s.handle(k, 1, 2020, &snap);
+        assert!(!s.handle(Key::ShiftUp, 1, 2040, &snap).handled);
+        result
     }
     fn type_in(s: &mut Session, raw: &str) {
         for c in raw.chars() {
@@ -995,6 +1107,92 @@ mod tests {
     }
 
     #[test]
+    fn display_breaks_never_change_the_original_spelling_or_candidate_page() {
+        let mut s = Session::new(&fixture());
+        for (raw, grouped) in [
+            (
+                "womenmingtianjidianchufa",
+                "wo men ming tian ji dian chu fa",
+            ),
+            ("womenmingtianjdchufa", "wo men ming tian j d chu fa"),
+            ("ni'hao", "ni'hao"),
+            ("ti'an", "ti'an"),
+            ("GitHub", "GitHub"),
+            ("Ubuntu26.04", "Ubuntu26.04"),
+            ("shengjiDockerbanben", "shengjiDockerbanben"),
+        ] {
+            type_in(&mut s, raw);
+            let display = s.display_preedit();
+            assert_eq!(display.text, grouped);
+            assert_eq!(display.cursor, grouped.len());
+            assert_eq!(display.underline, 0..grouped.len());
+            key(&mut s, Key::PageDown);
+            assert_eq!(s.display_preedit(), display);
+            assert_eq!(key(&mut s, Key::Enter).commit.as_deref(), Some(raw));
+        }
+    }
+
+    #[test]
+    fn a_new_syllable_does_not_collapse_the_spelled_prefix() {
+        let mut s = Session::new(&fixture());
+        type_in(&mut s, "womenmingtian");
+        for c in "jidianchufa".chars() {
+            key(&mut s, Key::Char(c));
+            let preedit = s.display_preedit();
+            assert!(preedit.text.starts_with("wo men ming tian "), "{preedit:?}");
+            assert_eq!(preedit.text.replace(' ', ""), s.input);
+        }
+    }
+
+    #[test]
+    fn syllable_edits_use_raw_offsets_after_selected_characters() {
+        let mut s = Session::new(&fixture());
+        type_in(&mut s, "woqubasha");
+        let i = first(&s).iter().position(|&v| v == "我去").unwrap();
+        key(&mut s, Key::Click(i));
+        assert_eq!(s.display_preedit().text, "我去ba sha");
+        shifted(&mut s, Key::Up);
+        assert_eq!(s.preedit().1, 4);
+        let shown = s.display_preedit();
+        assert_eq!(shown.cursor, 5);
+        assert_eq!(shown.underline, 5..8);
+        key(&mut s, Key::Left);
+        assert_eq!(s.display_preedit().underline, 2..4);
+        shifted(&mut s, Key::Down);
+        assert_eq!(s.preedit().1, 4);
+        shifted(&mut s, Key::Delete);
+        assert_eq!(s.preedit(), ("我去ba".into(), 4));
+        type_in(&mut s, "'sha");
+        shifted(&mut s, Key::Backspace);
+        assert_eq!(s.preedit(), ("我去ba".into(), 4));
+        type_in(&mut s, "sha");
+        assert_eq!(key(&mut s, Key::Space).commit.as_deref(), Some("我去巴刹"));
+        type_in(&mut s, "ni'hao");
+        key(&mut s, Key::Home);
+        shifted(&mut s, Key::Delete);
+        assert_eq!(s.preedit(), ("hao".into(), 0));
+        key(&mut s, Key::Escape);
+        type_in(&mut s, "nihao");
+        shifted(&mut s, Key::Enter);
+        assert_eq!(s.display_preedit().text, "nihao");
+        shifted(&mut s, Key::Backspace);
+        assert_eq!(key(&mut s, Key::Enter).commit.as_deref(), Some("niha"));
+    }
+
+    #[test]
+    fn deleting_a_syllable_on_either_side_of_an_apostrophe_removes_one_separator() {
+        for (key_code, expected, cursor) in [(Key::Backspace, "hao", 0), (Key::Delete, "ni", 2)] {
+            for offset in [2, 3] {
+                let mut s = Session::new(&fixture());
+                type_in(&mut s, "ni'hao");
+                s.cursor = offset;
+                shifted(&mut s, key_code);
+                assert_eq!(s.preedit(), (expected.into(), cursor));
+            }
+        }
+    }
+
+    #[test]
     fn syllable_break_only_changes_the_unlocked_suffix() {
         let mut s = Session::new(&fixture());
         type_in(&mut s, "woyaotian");
@@ -1242,6 +1440,94 @@ mod tests {
     }
 
     #[test]
+    fn property_changes_keep_pending_keys_in_the_same_field() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        type_in(&mut s, "woqubasha");
+        let i = first(&s).iter().position(|&v| v == "我去").unwrap();
+        key(&mut s, Key::Click(i));
+        key(&mut s, Key::Left);
+        let before = s.preedit();
+        for property in ["punctuation", "full_width", "traditional"] {
+            let toggle = s.toggle(property, 2);
+            assert!(toggle.handled && toggle.mode_changed && toggle.commit.is_none());
+            assert_eq!(s.preedit(), before);
+        }
+        let switch = s.toggle("mode", 2);
+        assert_eq!(switch.commit.as_deref(), Some("我去basha"));
+        assert!(switch.learned.is_empty() && !s.composing());
+        assert_eq!(s.mode, Mode::English);
+        assert!(s.toggle("mode", 2).commit.is_none());
+        type_in(&mut s, "toufa");
+        assert_eq!(first(&s)[0], "頭髮");
+        s.toggle("traditional", 2);
+        assert_eq!(first(&s)[0], "头发");
+        assert!(!s.toggle("unknown", 2).handled);
+        s.blur();
+        assert!(!s.toggle("mode", 2).handled);
+        s.focus(None, None, &snap);
+        type_in(&mut s, "ni");
+        s.set_content(true, false);
+        assert!(!s.toggle("mode", 2).handled);
+        assert!(!s.composing());
+    }
+
+    #[test]
+    fn privacy_switch_protects_the_whole_composition() {
+        let mut snap = fixture();
+        Arc::make_mut(&mut snap.config).surrounding = true;
+        Arc::make_mut(&mut Arc::make_mut(&mut snap.personal).phrases)
+            .insert("nihao".into(), vec!["签名".into()]);
+        let mut s = Session::new(&snap);
+        s.set_context("测试");
+        type_in(&mut s, "nihao");
+        assert_eq!(first(&s)[0], "签名");
+        for enabled in [true, false] {
+            assert!(s.toggle("privacy", 2).commit.is_none());
+            assert_eq!(s.privacy_enabled(), enabled);
+            assert!(s.context.is_empty() && !s.accepts_context());
+            assert_eq!(first(&s)[0], "你好");
+            assert!(!s.personal_writable());
+        }
+        let action = key(&mut s, Key::Space);
+        assert_eq!(action.commit.as_deref(), Some("你好"));
+        assert!(action.learned.is_empty() && s.accepts_context());
+        type_in(&mut s, "nihao");
+        assert_eq!(first(&s)[0], "签名");
+    }
+
+    #[test]
+    fn temporary_literal_preserves_a_lock_and_yields_to_application_shortcuts() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        assert!(!shifted(&mut s, Key::Enter).handled);
+        type_in(&mut s, "user");
+        assert!(!s.handle(Key::Enter, 3, 2000, &snap).handled);
+        let start = shifted(&mut s, Key::Enter);
+        assert!(start.handled && start.commit.is_none() && !start.mode_changed);
+        assert!(s.candidates.is_empty() && s.hint.is_some());
+        type_in(&mut s, "1+dev_2@example.org");
+        key(&mut s, Key::Left);
+        assert!(s.hint.is_some());
+        let inserted = key(&mut s, Key::Enter);
+        assert_eq!(inserted.commit.as_deref(), Some("user1+dev_2@example.org"));
+        assert!(inserted.learned.is_empty() && s.mode == Mode::Chinese);
+        type_in(&mut s, "woqubasha");
+        let i = first(&s).iter().position(|&v| v == "我去").unwrap();
+        key(&mut s, Key::Click(i));
+        shifted(&mut s, Key::Enter);
+        type_in(&mut s, "3");
+        let inserted = key(&mut s, Key::Enter);
+        assert_eq!(inserted.commit.as_deref(), Some("我去basha3"));
+        assert!(inserted.learned.is_empty());
+        type_in(&mut s, "nihao");
+        for _ in 0..2 {
+            assert!(shifted(&mut s, Key::Enter).commit.is_none());
+        }
+        assert_eq!(key(&mut s, Key::Char('1')).commit.as_deref(), Some("你好"));
+    }
+
+    #[test]
     fn shift_tap_does_not_apply_a_menu_action_or_word_preview() {
         let snap = fixture();
         for opener in [Key::Menu(None), Key::Left] {
@@ -1347,7 +1633,7 @@ mod tests {
         key(&mut s, Key::Menu(Some(1)));
         let a = key(&mut s, Key::Click(1));
         assert!(a.handled && a.commit.is_none() && a.learned.is_empty());
-        let CandidateEdit::Rank(change) = *a.edit.unwrap() else {
+        let CandidateEdit::Rank(change) = &a.edit.unwrap().change else {
             panic!()
         };
         assert_eq!(change.input, "ni");
@@ -1366,8 +1652,8 @@ mod tests {
         let mut s = Session::new(&snap);
         type_in(&mut s, "nihao");
         key(&mut s, Key::Menu(None));
-        let hide = *key(&mut s, Key::Char('3')).edit.unwrap();
-        let CandidateEdit::Rank(change) = &hide else {
+        let hide = key(&mut s, Key::Char('3')).edit.unwrap();
+        let CandidateEdit::Rank(change) = &hide.change else {
             panic!()
         };
         assert_eq!(change.after, Preference::Hide);
@@ -1377,12 +1663,12 @@ mod tests {
         Arc::make_mut(&mut Arc::make_mut(&mut snap.personal).prefs)
             .insert(id.clone(), change.after);
         snap.revision += 1;
-        assert!(s.edit_finished(s.version, hide, true, &snap, 3));
+        assert!(s.edit_finished(&hide, EditResult::Saved, &snap, 3));
         assert!(!first(&s).contains(&"你好"));
         key(&mut s, Key::Menu(None));
         key(&mut s, Key::End);
-        let undo = *key(&mut s, Key::Enter).edit.unwrap();
-        let CandidateEdit::Rank(change) = &undo else {
+        let undo = key(&mut s, Key::Enter).edit.unwrap();
+        let CandidateEdit::Rank(change) = &undo.change else {
             panic!()
         };
         assert_eq!(
@@ -1391,23 +1677,75 @@ mod tests {
         );
         Arc::make_mut(&mut Arc::make_mut(&mut snap.personal).prefs).remove(&id);
         snap.revision += 1;
-        assert!(s.edit_finished(s.version, undo, true, &snap, 3));
+        assert!(s.edit_finished(&undo, EditResult::Saved, &snap, 3));
         assert_eq!(first(&s)[0], "你好");
         assert!(s.undo.is_none());
         key(&mut s, Key::Menu(None));
-        let edit = *key(&mut s, Key::Space).edit.unwrap();
-        let pending = s.version;
+        let edit = key(&mut s, Key::Space).edit.unwrap();
         type_in(&mut s, "ma");
-        assert!(!s.edit_finished(pending, edit, true, &snap, 4));
+        assert!(!s.edit_finished(&edit, EditResult::Saved, &snap, 4));
         assert_eq!(s.preedit().0, "nihaoma");
         key(&mut s, Key::Menu(None));
-        let edit = *key(&mut s, Key::Space).edit.unwrap();
-        let pending = s.version;
+        let edit = key(&mut s, Key::Space).edit.unwrap();
         s.blur();
         s.focus(None, None, &snap);
         type_in(&mut s, "ni");
-        assert!(!s.edit_finished(pending, edit, false, &snap, 5));
+        assert!(!s.edit_finished(&edit, EditResult::Failed, &snap, 5));
         assert!(s.hint.is_none() && s.menu.is_none() && s.undo.is_none());
+    }
+
+    #[test]
+    fn quick_undo_applies_only_to_a_saved_edit_in_this_composition() {
+        let mut s = Session::new(&fixture());
+        for command in ['1', '2', '3'] {
+            type_in(&mut s, "ni");
+            key(&mut s, Key::Menu(None));
+            let edit = key(&mut s, Key::Char(command)).edit.unwrap();
+            let snap = s.snapshot.clone();
+            assert!(s.edit_finished(&edit, EditResult::Saved, &snap, 2));
+            key(&mut s, Key::Menu(None));
+            let menu = s.menu.as_ref().unwrap();
+            assert_eq!(menu.cursor + 1, menu.labels().count());
+            key(&mut s, Key::Escape);
+            assert!(!s.handle(Key::Char('z'), 2, 2000, &snap).handled);
+            let action = shifted(&mut s, Key::Escape);
+            assert!(action.commit.is_none() && action.learned.is_empty() && s.composing());
+            let CandidateEdit::Rank(before) = &edit.change else {
+                panic!()
+            };
+            let undo = action.edit.unwrap();
+            let CandidateEdit::Rank(after) = &undo.change else {
+                panic!()
+            };
+            assert_eq!(after.before, before.after);
+            assert_eq!(after.after, before.before);
+            assert!(s.edit_finished(&undo, EditResult::Saved, &snap, 3));
+            assert!(s.undo.is_none());
+            key(&mut s, Key::Escape);
+        }
+        assert!(!shifted(&mut s, Key::Escape).handled);
+    }
+
+    #[test]
+    fn a_failed_queued_undo_can_be_retried_without_reapplying_the_change() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        type_in(&mut s, "ni");
+        key(&mut s, Key::Menu(None));
+        let edit = key(&mut s, Key::Char('3')).edit.unwrap();
+        assert!(edit.requested_undo().is_none());
+        for _ in 0..2 {
+            let undo = shifted(&mut s, Key::Escape);
+            assert!(undo.handled && undo.edit.is_none());
+        }
+        let inverse = edit.requested_undo().unwrap();
+        assert!(s.edit_finished(&edit, EditResult::UndoFailed, &snap, 2));
+        assert_eq!(s.hint, Some(tr!("Could not save the change")));
+        let retry = shifted(&mut s, Key::Escape).edit.unwrap();
+        assert_eq!(&retry.change, inverse);
+        assert!(s.edit_finished(&retry, EditResult::Saved, &snap, 3));
+        assert!(s.undo.is_none() && s.hint.is_none());
+        assert_eq!(s.preedit().0, "ni");
     }
 
     #[test]
@@ -1419,18 +1757,18 @@ mod tests {
         type_in(&mut s, "ni");
         let forget = |s: &mut Session| {
             key(s, Key::Menu(None));
-            *key(s, Key::Char('4')).edit.unwrap()
+            key(s, Key::Char('4')).edit.unwrap()
         };
         let edit = forget(&mut s);
-        assert_eq!(edit, CandidateEdit::Forget(word.into()));
-        assert!(s.edit_finished(s.version, edit, false, &snap, 3));
+        assert_eq!(edit.change, CandidateEdit::Forget(word.into()));
+        assert!(s.edit_finished(&edit, EditResult::Failed, &snap, 3));
         assert!(s.hint.is_some());
         assert_eq!(s.preedit().0, "ni");
 
         let retry = forget(&mut s);
         Arc::make_mut(&mut snap.personal).stats.forget(word, 1);
         snap.revision += 1;
-        assert!(s.edit_finished(s.version, retry, true, &snap, 4));
+        assert!(s.edit_finished(&retry, EditResult::Saved, &snap, 4));
         assert!(s.undo.is_none());
         key(&mut s, Key::Menu(None));
         assert_eq!(s.menu.as_ref().unwrap().labels().count(), 4);
@@ -1629,7 +1967,7 @@ mod tests {
             let action = key(&mut s, Key::Space);
             assert_eq!(action.commit.as_deref(), Some(expected));
             assert_eq!(action.learned, [word]);
-            s.toggle("traditional");
+            s.toggle("traditional", 2);
         }
     }
 
@@ -1905,7 +2243,7 @@ mod tests {
         s.focus(Some("editor".into()), Some(Mode::Chinese), &snap);
         assert!(!key(&mut s, Key::Char('n')).handled);
         assert!(s.can_switch_mode());
-        s.toggle("mode");
+        s.toggle("mode", 2);
         assert_eq!(s.mode, Mode::Chinese);
         type_in(&mut s, "nihao");
         snap.revision += 1;
@@ -2156,6 +2494,70 @@ mod tests {
     }
 
     #[test]
+    fn smart_punctuation_is_local_to_the_field_and_respects_spelling() {
+        let snap = fixture();
+        let mut s = Session::new(&snap);
+        for (c, expected) in [('"', "“"), ('\'', "‘")] {
+            assert_eq!(key(&mut s, Key::Char(c)).commit.as_deref(), Some(expected));
+        }
+        type_in(&mut s, "ti'an");
+        assert_eq!(key(&mut s, Key::Space).commit.as_deref(), Some("提案"));
+        assert_eq!(key(&mut s, Key::Char('\'')).commit.as_deref(), Some("’"));
+        type_in(&mut s, "nihao");
+        assert_eq!(
+            shifted(&mut s, Key::Char('"')).commit.as_deref(),
+            Some("你好”")
+        );
+        for (c, expected) in [('^', "……"), ('_', "——"), ('"', "“")] {
+            assert_eq!(
+                shifted(&mut s, Key::Char(c)).commit.as_deref(),
+                Some(expected)
+            );
+        }
+        s.blur();
+        s.focus(None, None, &snap);
+        type_in(&mut s, "nihao");
+        s.highlight = s.candidates.iter().position(|c| c.end == 2).unwrap();
+        assert!(key(&mut s, Key::Char('"')).commit.is_none());
+        assert!(s.composing());
+        key(&mut s, Key::Escape);
+        assert_eq!(key(&mut s, Key::Char('"')).commit.as_deref(), Some("“"));
+        for raw in [
+            "user_name",
+            "/doc/a^b",
+            "https://example.org/a'b",
+            "git-branch_\"1\"",
+        ] {
+            type_in(&mut s, raw);
+            assert_eq!(key(&mut s, Key::Enter).commit.as_deref(), Some(raw));
+        }
+        assert_eq!(key(&mut s, Key::Char('"')).commit.as_deref(), Some("”"));
+        s.toggle("punctuation", 2);
+        for c in ['"', '\'', '^', '_'] {
+            assert!(!key(&mut s, Key::Char(c)).handled);
+        }
+    }
+
+    #[test]
+    fn quotes_span_mode_switches_in_the_same_paragraph() {
+        let mut s = Session::new(&fixture());
+        for newline in [false, true] {
+            s.reset();
+            assert_eq!(shifted(&mut s, Key::Char('"')).commit.as_deref(), Some("“"));
+            s.toggle("mode", 2);
+            assert!(!key(&mut s, Key::Char('Q')).handled);
+            if newline {
+                assert!(!key(&mut s, Key::Enter).handled);
+            }
+            s.toggle("mode", 3);
+            assert_eq!(
+                shifted(&mut s, Key::Char('"')).commit.as_deref(),
+                Some(if newline { "“" } else { "”" })
+            );
+        }
+    }
+
+    #[test]
     fn punctuation_after_commit_and_explicit_separator_unlock() {
         let mut s = Session::new(&fixture());
         type_in(&mut s, "nihao");
@@ -2255,6 +2657,10 @@ mod tests {
                     .map(|py| pinyin::double(py, &snap.config))
                     .collect();
                 type_in(&mut s, &code);
+                assert_eq!(
+                    s.display_preedit().text,
+                    format!("{} {}", &code[..2], &code[2..])
+                );
                 assert_eq!(key(&mut s, Key::Space).commit.as_deref(), Some(entry.text));
             }
             type_in(&mut s, "qmd");

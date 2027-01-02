@@ -260,7 +260,10 @@ async fn exercise_candidate_actions() -> Result<()> {
         .await?;
     assert!(handled);
     let menu = next_choices(&mut updates).await?;
-    assert_eq!(menu, ["Pin", "Move down", "Hide", "Type as plain text"]);
+    assert_eq!(
+        menu,
+        ["Pin", "Move down", "Hide", "Plain text · Shift+Enter"]
+    );
     assert!(key(0xff1b).await?);
     assert_eq!(next_choices(&mut updates).await?, original);
     assert!(key(0xff67).await?);
@@ -277,10 +280,70 @@ async fn exercise_candidate_actions() -> Result<()> {
     assert!(key(b'5'.into()).await?);
     assert_eq!(next_choices(&mut updates).await?, updated);
     assert_eq!(next_choices(&mut updates).await?, original);
+    assert!(key(0xff67).await?);
+    assert_eq!(next_choices(&mut updates).await?[2], "Hide");
+    assert!(key(b'3'.into()).await?);
+    assert_eq!(next_choices(&mut updates).await?, original);
+    let hidden = next_choices(&mut updates).await?;
+    assert!(!hidden.contains(&original[0]));
+    let handled: bool = ctx
+        .call("ProcessKeyEvent", &(0xff1bu32, 0u32, 1u32))
+        .await?;
+    assert!(handled);
+    assert_eq!(next_choices(&mut updates).await?, hidden);
+    assert_eq!(next_choices(&mut updates).await?, original);
+    // Press undo before the first transaction can finish. Even briefly
+    // displaying the hidden list here would change the numbered choices.
+    let db = rusqlite::Connection::open(rig.tmp.path().join("data/quills/user.db"))?;
+    let version = || db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0));
+    let prefs = || {
+        db.query_row("SELECT count(*) FROM candidate_prefs", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    for keep_typing in [false, true] {
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        let before = version()?;
+        assert!(key(0xff67).await?);
+        assert_eq!(next_choices(&mut updates).await?[2], "Hide");
+        assert!(key(b'3'.into()).await?);
+        assert_eq!(next_choices(&mut updates).await?, original);
+        let handled: bool = ctx
+            .call("ProcessKeyEvent", &(0xff1bu32, 0u32, 1u32))
+            .await?;
+        assert!(handled);
+        assert_eq!(next_choices(&mut updates).await?, original);
+        if keep_typing {
+            for &c in b"hao" {
+                assert!(key(c.into()).await?);
+                next_choices(&mut updates).await?;
+            }
+        }
+        db.execute_batch("ROLLBACK")?;
+        if keep_typing {
+            // Observe a real transaction, not the unchanged database before
+            // the first write. Neither reply may replace the new choices.
+            timeout(Duration::from_secs(2), async {
+                while version()? == before || prefs()? != 0 {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+            assert!(
+                timeout(Duration::from_millis(100), updates.next())
+                    .await
+                    .is_err()
+            );
+        } else {
+            assert_eq!(next_choices(&mut updates).await?, original);
+        }
+        assert_eq!(prefs()?, 0);
+    }
     drop(updates);
     let mut stream = zbus::MessageStream::from(&rig.bus);
     assert!(key(32).await?);
-    expect_commit(&rig.ctx, &mut stream, "你").await?;
+    expect_commit(&rig.ctx, &mut stream, "你好").await?;
     drop(stream);
     for ch in b"yongRust1.101.0bianyi" {
         assert!(key((*ch).into()).await?);
@@ -306,6 +369,64 @@ async fn exercise_candidate_actions() -> Result<()> {
     }
     expect_commit(&rig.ctx, &mut stream, "你好").await?;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn composition_presentation_and_property_switches() -> Result<()> {
+    let rig = launch(false).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let key = |symbol| process(&rig.bus, &rig.ctx, symbol);
+    let (): () = ctx
+        .call("SetCapabilities", &(1u32 | 2 | 4 | 8 | 16,))
+        .await?;
+    for &c in b"niha" {
+        assert!(key(c.into()).await?);
+    }
+    let mut preedits = ctx.receive_signal("UpdatePreeditText").await?;
+    assert!(key(b'o'.into()).await?);
+    let update = timeout(Duration::from_secs(2), preedits.next())
+        .await?
+        .context("missing preedit")?;
+    let body = update.body();
+    let (Variant::Structure(text), 6, true) = body.deserialize::<(Variant<'_>, u32, bool)>()?
+    else {
+        anyhow::bail!("expected a cursor after the spaced spelling")
+    };
+    assert_eq!(text.fields()[2], Variant::from("ni hao"));
+    for keyval in [0xff54, 0xff56, 0xff55] {
+        assert!(key(keyval).await?);
+    }
+    ensure!(
+        timeout(Duration::from_millis(100), preedits.next())
+            .await
+            .is_err(),
+        "navigation rewrote the preedit"
+    );
+    drop(preedits);
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    for (property, state) in [("punctuation", 0u32), ("traditional", 1), ("InputMode", 0)] {
+        let (): () = ctx.call("PropertyActivate", &(property, state)).await?;
+    }
+    expect_commit(&rig.ctx, &mut stream, "nihao").await?;
+    assert!(!key(b'a'.into()).await?);
+    let (): () = ctx.call("PropertyActivate", &("InputMode", 1u32)).await?;
+    for &c in b"user" {
+        assert!(key(c.into()).await?);
+    }
+    let handled: bool = ctx
+        .call("ProcessKeyEvent", &(0xff0du32, 0u32, 1u32))
+        .await?;
+    assert!(handled);
+    for &c in b"123" {
+        assert!(key(c.into()).await?);
+    }
+    assert!(key(0xff0d).await?);
+    expect_commit(&rig.ctx, &mut stream, "user123").await?;
+    for &c in b"nihao " {
+        assert!(key(c.into()).await?);
+    }
+    expect_commit(&rig.ctx, &mut stream, "你好").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

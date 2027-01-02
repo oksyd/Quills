@@ -495,6 +495,38 @@ async fn check_controls(check: Check) -> Result<()> {
         let first = wait_page(&bus, &["Change page"]).await?;
         ensure!(first.iter().any(|(name, _)| name.starts_with("1 / ")));
         keys(&["key", "Escape"])?;
+        keys(&["key", "n", "i", "h", "a", "o"])?;
+        wait_page(&bus, &["ni hao"]).await?;
+        keys(&["key", "shift+Up", "shift+Delete"])?;
+        wait_page(&bus, &["ni"]).await?;
+        // xdotool adds Alt when resolving the F10 name on this Xvfb keymap.
+        keys(&["key", "shift+76"])?;
+        wait_page(&bus, &["1 Plain text · Shift+Enter"]).await?;
+        keys(&[
+            "key",
+            "Escape",
+            "Escape",
+            "u",
+            "s",
+            "e",
+            "r",
+            "shift+Return",
+        ])?;
+        wait_page(
+            &bus,
+            &["Plain text · Enter to insert · Shift+Enter to go back"],
+        )
+        .await?;
+        keys(&["key", "1", "Return"])?;
+        wait_page(&bus, &["user1"]).await?;
+        keys(&[
+            "key",
+            "BackSpace",
+            "BackSpace",
+            "BackSpace",
+            "BackSpace",
+            "BackSpace",
+        ])?;
         keys(&["key", "n", "i", "h", "a", "o", "space"])?;
         wait_page(&bus, &["你好", "Clear"]).await?;
         // Use Xvfb's right Shift keycode. xdotool sends both Shifts for "Shift_R".

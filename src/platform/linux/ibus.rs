@@ -2,7 +2,10 @@
 //! No protocol objects or user text are exported on the management bus.
 use crate::{
     config::Mode,
-    engine::session::{Key, Session},
+    engine::{
+        Snapshot,
+        session::{Action, EditResult, Key, PendingEdit, Preedit, Session},
+    },
     service::Service,
 };
 use anyhow::Result;
@@ -51,21 +54,95 @@ fn styled_text(s: &str, pending: std::ops::Range<usize>) -> Value {
     Variant::from(("IBusText", Attachments::new(), s.to_owned(), attrs))
 }
 
+fn cells(c: char) -> usize {
+    if c.is_ascii() { 1 } else { 2 }
+}
+
+const PREVIEW_CELLS: usize = 80;
+
+fn fitting_bytes(chars: impl Iterator<Item = char>, mut remaining: usize) -> usize {
+    let mut bytes = 0;
+    for c in chars {
+        if cells(c) > remaining {
+            break;
+        }
+        remaining -= cells(c);
+        bytes += c.len_utf8();
+    }
+    bytes
+}
+
+// A URL or path can overflow even a vertical popup. Keep both ends of
+// the label visible without changing the candidate used for insertion.
+fn panel_label(mut label: String) -> String {
+    if label.len() > PREVIEW_CELLS {
+        let left = fitting_bytes(label.chars(), PREVIEW_CELLS / 2);
+        let right = label.len() - fitting_bytes(label.chars().rev(), PREVIEW_CELLS / 2);
+        if left < right {
+            label.replace_range(left..right, "…");
+        }
+    }
+    label
+}
+
+// Some single-line editors report an off-screen caret for long preedit
+// text, moving the popup to another monitor. Show a window around the
+// caret. IBus offsets count characters, while string slices count bytes.
+fn panel_preedit(mut p: Preedit) -> Preedit {
+    if p.text.len() <= PREVIEW_CELLS {
+        return p;
+    }
+    let caret = p
+        .text
+        .char_indices()
+        .nth(p.cursor)
+        .map_or(p.text.len(), |(i, _)| i);
+    let reserve = p.text[caret..].chars().take(12).map(cells).sum::<usize>();
+    let start = caret - fitting_bytes(p.text[..caret].chars().rev(), PREVIEW_CELLS - reserve);
+    let end = start + fitting_bytes(p.text[start..].chars(), PREVIEW_CELLS);
+    if start == 0 && end == p.text.len() {
+        return p;
+    }
+    let first = p.text[..start].chars().count();
+    let last = first + p.text[start..end].chars().count();
+    let offset = |i: usize| i.clamp(first, last) - first + usize::from(start > 0);
+    p.cursor = offset(p.cursor);
+    p.underline = offset(p.underline.start)..offset(p.underline.end);
+    if end != p.text.len() {
+        p.text.replace_range(end.., "…");
+    }
+    if start > 0 {
+        p.text.replace_range(..start, "…");
+    }
+    p
+}
+
 fn lookup(session: &Session) -> Value {
     if let Some(menu) = &session.menu {
         let entries: Vec<_> = menu.labels().map(|label| text(&label)).collect();
         return table(entries.len(), menu.cursor, 1, entries);
     }
     let cfg = session.config();
-    let candidates: Vec<_> = session
-        .candidates
-        .iter()
-        .map(|c| text(&c.label(cfg.annotations)))
-        .collect();
+    // IBus reports a caret rectangle but no monitor bounds or panel font.
+    // Allow 96 half-width cells for a compact row including labels and
+    // padding. Use one orientation for the whole list so pages don't flip.
+    let mut candidates = Vec::with_capacity(session.candidates.len());
+    let mut vertical = cfg.vertical;
+    for page in session.candidates.chunks(cfg.page_size) {
+        let mut width = 0;
+        for candidate in page {
+            let label = panel_label(candidate.label(cfg.annotations));
+            if !vertical && !cfg.follow_panel {
+                width += 5 + label.chars().map(cells).sum::<usize>();
+                vertical = width > 96;
+            }
+            candidates.push(text(&label));
+        }
+    }
     let orientation = if cfg.follow_panel {
         2
     } else {
-        i32::from(cfg.vertical)
+        i32::from(vertical)
     };
     table(cfg.page_size, session.highlight, orientation, candidates)
 }
@@ -125,7 +202,7 @@ fn properties(session: &Session) -> (Value, Value) {
             session.punctuation,
         ),
         ("full_width", tr!("Full width"), session.full_width),
-        ("privacy", tr!("Private mode"), session.private()),
+        ("privacy", tr!("Private mode"), session.privacy_enabled()),
         ("settings", tr!("Quills Settings"), false),
     ] {
         props.push(property(key, title, active, title));
@@ -173,6 +250,8 @@ struct Context {
     caps: u32,
     focus: Focus,
     surrounding_requested: bool,
+    preedit: Option<Preedit>,
+    auxiliary: Option<String>,
 }
 
 impl Context {
@@ -200,21 +279,38 @@ impl Context {
         self.session.blur();
     }
 
-    async fn render(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
+    async fn render(&mut self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
         let s = &self.session;
-        let (preedit, cursor) = s.preedit();
-        emitter
-            .emit(
-                ENGINE,
-                "UpdatePreeditText",
-                &(
-                    styled_text(&preedit, s.pending_range()),
-                    cursor as u32,
-                    s.composing(),
-                    0u32,
-                ),
-            )
-            .await?;
+        let preedit = panel_preedit(s.display_preedit());
+        // Replacing identical preedit text can move the application's caret
+        // and reanchor the native popup during a simple page change.
+        if self.preedit.as_ref() != Some(&preedit) {
+            emitter
+                .emit(
+                    ENGINE,
+                    "UpdatePreeditText",
+                    &(
+                        styled_text(&preedit.text, preedit.underline.clone()),
+                        preedit.cursor as u32,
+                        s.composing(),
+                        0u32,
+                    ),
+                )
+                .await?;
+            self.preedit = s.composing().then_some(preedit);
+        }
+        // Show the incoming surface before hiding the outgoing one. Shell
+        // closes the popup when both the lookup and the hint are hidden.
+        let title = s.menu.as_ref().map(|menu| panel_label(menu.title(s)));
+        let hint = title.as_deref().or(s.hint);
+        if let Some(hint) = hint
+            && self.auxiliary.as_deref() != Some(hint)
+        {
+            emitter
+                .emit(ENGINE, "UpdateAuxiliaryText", &(text(hint), true))
+                .await?;
+            self.auxiliary = Some(hint.to_owned());
+        }
         emitter
             .emit(
                 ENGINE,
@@ -222,15 +318,12 @@ impl Context {
                 &(lookup(s), s.menu.is_some() || !s.candidates.is_empty()),
             )
             .await?;
-        let title = s.menu.as_ref().map(|menu| menu.title(s));
-        let hint = title.as_deref().or(s.hint);
-        emitter
-            .emit(
-                ENGINE,
-                "UpdateAuxiliaryText",
-                &(text(hint.unwrap_or_default()), hint.is_some()),
-            )
-            .await
+        if hint.is_none() && (self.auxiliary.take().is_some() || !s.composing()) {
+            emitter
+                .emit(ENGINE, "UpdateAuxiliaryText", &(text(""), false))
+                .await?;
+        }
+        Ok(())
     }
     async fn menu(&self, e: &SignalEmitter<'_>) -> zbus::Result<()> {
         let (menu, mode) = properties(&self.session);
@@ -270,11 +363,13 @@ impl Context {
         hints: u32,
         e: &SignalEmitter<'_>,
     ) -> zbus::Result<()> {
-        let was_private = self.session.private();
+        let was_private = self.session.privacy_enabled();
         let was_enabled = self.session.can_switch_mode();
         self.session
             .set_content(matches!(purpose, 8 | 9), hints & (1 << 11) != 0);
-        if self.session.private() != was_private || self.session.can_switch_mode() != was_enabled {
+        if self.session.privacy_enabled() != was_private
+            || self.session.can_switch_mode() != was_enabled
+        {
             self.menu(e).await?;
         }
         self.sync_surrounding(e).await?;
@@ -305,6 +400,8 @@ impl Factory {
             caps: 0,
             focus: Focus::Idle,
             surrounding_requested: false,
+            preedit: None,
+            auxiliary: None,
         }));
         server.at(path.as_str(), Engine(ctx.clone())).await?;
         server.at(path.as_str(), Lifecycle).await?;
@@ -333,6 +430,68 @@ struct Engine(Arc<Mutex<Context>>);
 
 impl Engine {
     async fn dispatch(&self, key: Key, mods: u8, e: &SignalEmitter<'_>) -> zbus::Result<bool> {
+        self.apply(e, |session, now, snap| session.handle(key, mods, now, snap))
+            .await
+    }
+
+    fn save_edit(
+        &self,
+        service: &Service,
+        edit: Arc<PendingEdit>,
+        generation: u64,
+        now: u64,
+        e: &SignalEmitter<'_>,
+    ) {
+        async fn saved(reply: Result<tokio::sync::oneshot::Receiver<Result<()>>>) -> bool {
+            match reply {
+                Ok(rx) => matches!(rx.await, Ok(Ok(()))),
+                Err(_) => false,
+            }
+        }
+        let service = service.clone();
+        let reply = service.edit(&edit.change, generation);
+        let weak = Arc::downgrade(&self.0);
+        let emitter = e.to_owned();
+        tokio::spawn(async move {
+            let success = saved(reply).await;
+            let Some(context) = weak.upgrade() else {
+                if success && let Some(undo) = edit.requested_undo() {
+                    let _ = service.edit(undo, generation);
+                }
+                return;
+            };
+            // Serialize the acknowledgement with Shift+Esc. Release the
+            // context during disk I/O so typing and focus changes stay live.
+            let mut ctx = context.lock().await;
+            let result = if !success {
+                EditResult::Failed
+            } else if let Some(undo) = edit.requested_undo() {
+                let reply = service.edit(undo, generation);
+                drop(ctx);
+                let undone = saved(reply).await;
+                ctx = context.lock().await;
+                if undone {
+                    EditResult::Undone
+                } else {
+                    EditResult::UndoFailed
+                }
+            } else {
+                EditResult::Saved
+            };
+            if ctx
+                .session
+                .edit_finished(&edit, result, &service.view(), now)
+            {
+                let _ = ctx.render(&emitter).await;
+            }
+        });
+    }
+
+    async fn apply(
+        &self,
+        e: &SignalEmitter<'_>,
+        event: impl FnOnce(&mut Session, u64, &Snapshot) -> Action,
+    ) -> zbus::Result<bool> {
         let mut ctx = self.0.lock().await;
         let snap = ctx.service.view();
         let now = SystemTime::now()
@@ -341,30 +500,11 @@ impl Engine {
             .as_millis() as u64;
         let previous = ctx.session.composing();
         let old_mode = ctx.session.mode;
+        let was_private = ctx.session.private();
         ctx.session.read_only = !ctx.service.writable();
-        let action = ctx.session.handle(key, mods, now, &snap);
+        let action = event(&mut ctx.session, now, &snap);
         if let Some(edit) = action.edit {
-            let version = ctx.session.version;
-            let receiver = ctx.service.edit(&edit, snap.personal.generation);
-            let weak = Arc::downgrade(&self.0);
-            let emitter = e.to_owned();
-            tokio::spawn(async move {
-                let saved = match receiver {
-                    Ok(rx) => matches!(rx.await, Ok(Ok(()))),
-                    Err(_) => false,
-                };
-                let Some(context) = weak.upgrade() else {
-                    return;
-                };
-                let mut ctx = context.lock().await;
-                let latest = ctx.service.view();
-                if ctx
-                    .session
-                    .edit_finished(version, *edit, saved, &latest, now / 1000)
-                {
-                    let _ = ctx.render(&emitter).await;
-                }
-            });
+            self.save_edit(&ctx.service, edit, snap.personal.generation, now / 1000, e);
         }
         if let Some(commit) = action.commit {
             e.emit(ENGINE, "CommitText", &(text(&commit),)).await?;
@@ -372,7 +512,7 @@ impl Engine {
                 .learn(action.learned, now / 1000, snap.personal.generation);
         }
         if action.mode_changed {
-            if old_mode != ctx.session.mode {
+            if old_mode != ctx.session.mode && !was_private {
                 ctx.remember();
             }
             ctx.menu(e).await?;
@@ -595,18 +735,12 @@ impl Engine {
                 }
             });
         } else {
-            let mut ctx = self.0.lock().await;
             let name = if name == INPUT_MODE { "mode" } else { name };
-            if name == "mode" && !ctx.session.can_switch_mode() {
-                return Ok(());
-            }
-            ctx.session.toggle(name);
-            if name == "mode" {
-                ctx.remember();
-            }
-            ctx.sync_surrounding(&e).await?;
-            ctx.menu(&e).await?;
-            ctx.render(&e).await?;
+            self.apply(&e, |session, millis, snapshot| {
+                session.update(snapshot);
+                session.toggle(name, millis / 1000)
+            })
+            .await?;
         }
         Ok(())
     }
@@ -697,6 +831,80 @@ mod tests {
         assert!(!session.handle(Key::Space, 0, 2, &view).handled);
         assert_eq!(app_id("editor"), None);
         assert_eq!(app_id("gtk4:title with spaces"), None);
+    }
+
+    #[test]
+    fn orientation_is_stable_across_pages_and_respects_desktop_layout() {
+        let orientation = |s: &Session| {
+            let Variant::Structure(table) = lookup(s) else {
+                panic!("expected a lookup table")
+            };
+            i32::try_from(table.fields()[6].clone()).unwrap()
+        };
+        for (vertical, follow_panel, short, long) in [
+            (false, false, 0, 1),
+            (true, false, 1, 1),
+            (false, true, 2, 2),
+        ] {
+            let mut view = crate::engine::fixture();
+            let config = Arc::make_mut(&mut view.config);
+            config.vertical = vertical;
+            config.follow_panel = follow_panel;
+            config.annotations = false;
+            let mut s = Session::new(&view);
+            s.handle(Key::Char('n'), 0, 0, &view);
+            let mut choice = s.candidates[0].clone();
+            choice.text = "你".into();
+            s.candidates = vec![choice; 2 * s.page_size()];
+            assert_eq!(orientation(&s), short);
+            for c in s.candidates.iter_mut().skip(view.config.page_size) {
+                c.text = "我们明天几点出发".into();
+            }
+            assert_eq!(orientation(&s), long);
+            s.handle(Key::PanelPageDown, 0, 0, &view);
+            assert_eq!(s.page(), 1);
+            assert_eq!(orientation(&s), long);
+        }
+    }
+
+    #[test]
+    fn preedit_window_keeps_the_caret_and_underline_in_character_offsets() {
+        let text = "你".repeat(10) + &"abcde".repeat(24);
+        for cursor in 0..=130 {
+            let p = panel_preedit(Preedit {
+                text: text.clone(),
+                cursor,
+                underline: cursor.saturating_sub(1)..(cursor + 2).min(130),
+            });
+            let shown = p.text.chars().collect::<Vec<_>>();
+            assert!(shown.len() <= PREVIEW_CELLS + 2);
+            assert_eq!(p.underline.start, p.cursor.saturating_sub(1));
+            assert_eq!(p.underline.end, p.cursor + 2.min(130 - cursor));
+            assert_eq!(shown.get(p.cursor).copied(), text.chars().nth(cursor));
+            if cursor > 0 {
+                assert_eq!(Some(shown[p.cursor - 1]), text.chars().nth(cursor - 1));
+            }
+        }
+    }
+
+    #[test]
+    fn eliding_a_long_preview_preserves_the_full_url_and_its_conversion() {
+        let view = crate::engine::fixture();
+        let mut s = Session::new(&view);
+        let url = format!("https://example.org/{}/demo.txt", "0".repeat(96));
+        let raw = format!("qingchakan{url}");
+        for c in raw.chars() {
+            s.handle(Key::Char(c), 0, 0, &view);
+        }
+        let preview = panel_label(s.candidates[0].label(false));
+        assert!(preview.starts_with("请查看https://example.org/"));
+        assert!(preview.contains('…') && preview.ends_with("/demo.txt"));
+        assert!(preview.chars().map(cells).sum::<usize>() <= 82);
+        assert_eq!(s.display_preedit().text, raw);
+        assert_eq!(
+            s.handle(Key::Space, 0, 0, &view).commit,
+            Some(format!("请查看{url}"))
+        );
     }
 
     #[test]

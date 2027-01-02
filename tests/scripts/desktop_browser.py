@@ -28,7 +28,12 @@ const ends = fields.map(() => []);
 function report(event) {
   const focus = document.hasFocus() ? fields.indexOf(document.activeElement) : -1;
   if (event?.type === "compositionend") ends[fields.indexOf(event.target)].push(event.data);
-  const values = fields.map(e => e.value ?? e.textContent);
+  // Firefox truncates long tab titles. Report each committed string only
+  // once, and include the DOM value whenever it differs from those events.
+  const values = fields.map((e, i) => {
+    const value = e.value ?? e.textContent;
+    return value === ends[i].join("") ? null : value;
+  });
   document.title = "QuillsTest-" + JSON.stringify([focus, values, ends, window.devicePixelRatio]) + "-done";
 }
 for (const type of ["input", "focusin", "focusout", "compositionend", "compositionstart"])
@@ -78,6 +83,9 @@ def browser_command(options, root, page):
             "browser.shell.checkDefaultBrowser": False,
             "browser.startup.homepage_override.mstone": "ignore",
             "browser.aboutwelcome.enabled": False,
+            # Use Firefox's automation preferences for this disposable profile.
+            "browser.preonboarding.enabled": False,
+            "termsofuse.bypassNotification": True,
             "browser.startup.firstrunSkipsHomepage": True,
             "datareporting.policy.dataSubmissionEnabled": False,
             "network.captive-portal-service.enabled": False,
@@ -110,7 +118,11 @@ def exercise(browser, scale, focus_ms):
         match = re.search(r"QuillsTest-(.*?)-done", title)
         if not match:
             raise RuntimeError(f"no local tab: {title!r}")
-        return json.loads(match[1])
+        focus, values, ends, ratio = json.loads(match[1])
+        for index, value in enumerate(values):
+            if value is None:
+                values[index] = "".join(ends[index])
+        return [focus, values, ends, ratio]
 
     def keys(*names):
         run("xdotool", "key", "--delay", "55", *names)
@@ -129,20 +141,22 @@ def exercise(browser, scale, focus_ms):
         raise RuntimeError("quills engine is not active")
     values = ["", "", ""]
     ends = [[], [], []]
-    for index, (pinyin, answer) in enumerate([
-            ("nihao", "你好"), ("woqubasha", "我去巴刹"), ("maicai", "买菜")]):
+    for index, (pinyin, preview, answer) in enumerate([
+            ("nihao", "ni hao", "你好"),
+            ("woqubasha", "wo qu ba sha", "我去巴刹"),
+            ("maicai", "mai cai", "买菜")]):
         if index:
             keys("Tab")
         check(index, values, ends)
         keys(*pinyin)
-        values[index] = pinyin
+        values[index] = preview
         check(index, values, ends)
         if index == 1:
             keys("3")
-            values[index] = "我去basha"
+            values[index] = "我去ba sha"
             check(index, values, ends)
             keys("Home", "BackSpace")
-            values[index] = pinyin
+            values[index] = preview
             check(index, values, ends)
             keys("3", "Home", "Right", "Right", "apostrophe")
             values[index] = "我去ba'sha"
@@ -151,6 +165,20 @@ def exercise(browser, scale, focus_ms):
         values[index] = answer
         ends[index] = [answer]
         check(index, values, ends)
+    # A literal segment and a syllable edit must each end exactly once.
+    keys(*"user", "shift+Return", "1", "Return")
+    values[2] += "user1"
+    ends[2].append("user1")
+    check(2, values, ends)
+    keys(*"nihao", "shift+Up", "shift+Delete", "space")
+    values[2] += "你"
+    ends[2].append("你")
+    check(2, values, ends)
+    # Only the preview scrolls. The browser must get the entire identifier.
+    digits = "0123456789" * 10
+    keys(*"user", "shift+Return", *digits, "Return")
+    values[2] += "user" + digits
+    ends[2].append("user" + digits)
     time.sleep(.4)
     check(2, values, ends)
     print("DOM [focus, text, compositionend, devicePixelRatio]", snapshot(), flush=True)

@@ -40,31 +40,39 @@ Choose full or double Pinyin. Mix initials and English terms in the same line. Q
 
 ## Typing
 
-Tap **Shift** to switch between Chinese (**翎**) and English (**英**). Switching to English with this shortcut keeps any words you selected and inserts the remaining letters exactly as typed.
+Tap **Shift** or use the top bar to switch between Chinese (**翎**) and English (**英**). Switching to English keeps your selected words and inserts the remaining letters exactly as typed.
 
-In full Pinyin, use `v` for ü and an apostrophe to separate syllables.
+In full Pinyin, use `v` for ü and an apostrophe to separate syllables. Spaces between recognized syllables are visual guides only.
 
 | Key | Action |
 | --- | --- |
 | Space or a displayed number | Select the highlighted or numbered candidate |
 | ↑ / ↓ | Move the highlight |
+| Shift+↑ / Shift+↓ | Move to the previous or next syllable boundary |
+| Shift+Backspace / Shift+Delete | Delete back or forward to a syllable boundary |
 | Shift+← / Shift+→ | Edit a word in the highlighted sentence |
 | Page Up or `-` | Previous candidate page |
 | Page Down or `=` | Next candidate page |
 | Shift+F10 or Menu | Open actions for the highlighted candidate |
+| Shift+Esc | Undo the last ranking change before editing the spelling |
+| Shift+Enter | Toggle plain text for the current input |
 | Enter / Esc | Insert all original keystrokes and stay in Chinese mode, or cancel |
 
 When editing a sentence, use **← / →** to move between words and **↑ / ↓** to preview alternatives. **Space** inserts the whole sentence. **Esc** returns to the original candidates.
 
-The candidate menu lets you pin, demote, hide or forget a word, or insert its first or last character. Reopen the menu before typing to undo a ranking change or restore a forgotten compound.
+The candidate menu lets you pin, demote, hide or forget a word, or insert its first or last character. You can undo ranking changes and restore forgotten compounds.
 
 With learning on, Quills can learn a new word of two to four Chinese characters when you select its parts and confirm it twice in the same field. The word stays in local history. Contextual preferences expire when the field loses focus.
 
-Digits in versions such as `Ubuntu26.04` stay in the text. Use **↑ / ↓** and **Space** to choose a candidate. For an account name like `user1`, choose **Type as plain text** before typing the digit. **Enter** inserts the text and resumes Pinyin.
+Digits in versions such as `Ubuntu26.04` stay in the text. To type `user1`, enter `user`, press **Shift+Enter**, then type `1`. **Enter** inserts the text and resumes Pinyin. **Space** also adds a trailing space.
+
+With Chinese punctuation, `"` alternates between `“` and `”`, and `^` inserts `……`. Outside a composition, `'` alternates between `‘` and `’`, and `_` inserts `——`.
 
 In **Input → Candidates**, choose `-` and `=`, `[` and `]`, or `,` and `.` as extra paging keys. **Off** keeps your primary shortcuts. Change those in **Input → Shortcuts**. On the first page, `-` still works in names like `git-branch`.
 
 ## GNOME Shell
+
+In horizontal mode, long candidate lists switch to a vertical layout across all pages. An ellipsis in a long preview hides part of the text until you move the caret or insert the full text. The desktop controls popup placement.
 
 On GNOME Shell 50, turn on **Input → Candidates → Quills candidate style** for a silver highlight and compact spacing. If GNOME hasn't detected the extension bundled with the DEB, sign out and back in. High contrast keeps the system style.
 

@@ -756,7 +756,7 @@ fn domain_path(paths: &AppPaths, id: &str) -> Result<std::path::PathBuf> {
 mod tests {
     use super::*;
     use crate::{
-        engine::session::{Key, Session},
+        engine::session::{EditResult, Key, Session},
         storage::Word,
     };
 
@@ -843,9 +843,9 @@ mod tests {
                 s.handle(Key::End, 0, 11000, &view);
             }
             let key = if undo { Key::Enter } else { Key::Char('4') };
-            let change = *s.handle(key, 0, 11000, &view).edit.unwrap();
-            service.edit(&change, generation)?.await??;
-            assert!(s.edit_finished(s.version, change, true, &service.view(), 11));
+            let change = s.handle(key, 0, 11000, &view).edit.unwrap();
+            service.edit(&change.change, generation)?.await??;
+            assert!(s.edit_finished(&change, EditResult::Saved, &service.view(), 11));
             assert_eq!(s.candidates[0].text == "星芽", undo);
             assert_eq!(service.view().personal.stats.get(word).is_some(), undo);
         }

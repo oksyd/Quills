@@ -5,6 +5,35 @@ use crate::engine::{
     learning::{JOINED, Preference, preference_key},
     pinyin::is_han,
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+// A requested undo belongs to the write, even if the user immediately
+// starts a new spelling. Only the original composition may refresh its UI.
+#[derive(Debug)]
+pub struct PendingEdit {
+    pub change: CandidateEdit,
+    inverse: Option<CandidateEdit>,
+    undo_requested: AtomicBool,
+}
+
+impl PendingEdit {
+    pub fn requested_undo(&self) -> Option<&CandidateEdit> {
+        self.inverse
+            .as_ref()
+            .filter(|_| self.undo_requested.load(Ordering::Relaxed))
+    }
+}
+
+#[derive(PartialEq)]
+pub enum EditResult {
+    Saved,
+    Undone,
+    Failed,
+    UndoFailed,
+}
 
 #[derive(Clone, Copy)]
 enum Item {
@@ -34,8 +63,8 @@ impl Item {
             Self::First(c) => tf!("First character · {}", c),
             Self::Last(c) => tf!("Last character · {}", c),
             Self::Revise => tr!("Edit word · Shift+←").into(),
-            Self::Literal => tr!("Type as plain text").into(),
-            Self::Convert => tr!("Resume conversion").into(),
+            Self::Literal => tr!("Plain text · Shift+Enter").into(),
+            Self::Convert => tr!("Resume conversion · Shift+Enter").into(),
             Self::Undo => tr!("Undo last change").into(),
         }
     }
@@ -63,7 +92,7 @@ impl CandidateMenu {
 
 impl Session {
     fn can_edit(&self) -> bool {
-        self.personal_writable() && !self.saving
+        self.personal_writable() && self.saving.is_none()
     }
 
     fn rank_change(&self, target: usize, after: Preference) -> Option<RankChange> {
@@ -135,14 +164,21 @@ impl Session {
         if self.can_revise(target) {
             items.push(Item::Revise);
         }
-        if self.locked.is_empty() && !self.input.is_empty() {
+        if !self.input.is_empty() {
             match self.conversion {
                 Conversion::Pinyin => items.push(Item::Literal),
                 Conversion::Literal => items.push(Item::Convert),
+                Conversion::Technical if choice.is_some() => items.push(Item::Literal),
                 Conversion::Technical => {}
             }
         }
+        let mut cursor = 0;
         if self.can_edit() && self.undo.is_some() {
+            // Keep the numbered commands stable. A right click still targets
+            // the clicked word, while the keyboard offers an immediate undo.
+            if index.is_none() && self.hint.is_some() {
+                cursor = items.len();
+            }
             items.push(Item::Undo);
         }
         if items.is_empty() {
@@ -151,14 +187,25 @@ impl Session {
         self.menu = Some(CandidateMenu {
             target,
             items,
-            cursor: 0,
+            cursor,
         });
         Action::consumed()
     }
 
     pub(super) fn menu_key(&mut self, key: Key, mods: u8, now: u64) -> Option<Action> {
+        if key == Key::Escape && mods == 1 && self.menu.is_none() {
+            if let Some(edit) = &self.saving {
+                edit.undo_requested.store(true, Ordering::Relaxed);
+                return Some(Action::consumed());
+            }
+            return Some(if self.can_edit() && self.undo.is_some() {
+                self.activate(Item::Undo, self.highlight, now)
+            } else {
+                Action::default()
+            });
+        }
         if let Key::Menu(index) = key {
-            if self.saving || self.menu.take().is_some() {
+            if self.saving.is_some() || self.menu.take().is_some() {
                 return Some(Action::consumed());
             }
             return Some(self.open_menu(index));
@@ -212,14 +259,7 @@ impl Session {
             return Action::consumed();
         }
         if matches!(item, Item::Literal | Item::Convert) {
-            self.conversion = if matches!(item, Item::Literal) {
-                Conversion::Literal
-            } else {
-                Conversion::Pinyin
-            };
-            self.decoder.reset();
-            self.refresh(now);
-            return Action::consumed();
+            return self.toggle_literal(now);
         }
         if let Item::First(c) | Item::Last(c) = item {
             let mut choice = self.candidates[target].clone();
@@ -251,11 +291,29 @@ impl Session {
                 CandidateEdit::Rank(change)
             }
         };
-        self.version = self.version.wrapping_add(1);
-        self.saving = true;
+        let inverse = match &edit {
+            CandidateEdit::Rank(change) if !matches!(item, Item::Undo) => {
+                let mut inverse = change.clone();
+                std::mem::swap(&mut inverse.before, &mut inverse.after);
+                Some(CandidateEdit::Rank(inverse))
+            }
+            CandidateEdit::Forget(key) if key.starts_with(JOINED) => self
+                .snapshot
+                .personal
+                .stats
+                .get(key)
+                .map(|stat| CandidateEdit::RestoreWord(key.clone(), *stat)),
+            _ => None,
+        };
+        let pending = Arc::new(PendingEdit {
+            change: edit,
+            inverse,
+            undo_requested: AtomicBool::new(false),
+        });
+        self.saving = Some(pending.clone());
         self.hint = Some(tr!("Saving…"));
         Action {
-            edit: Some(Box::new(edit)),
+            edit: Some(pending),
             ..Action::consumed()
         }
     }
@@ -264,55 +322,43 @@ impl Session {
     // menu or put personal information into another field.
     pub fn edit_finished(
         &mut self,
-        version: u64,
-        edit: CandidateEdit,
-        saved: bool,
+        edit: &Arc<PendingEdit>,
+        result: EditResult,
         snapshot: &Snapshot,
         now: u64,
     ) -> bool {
-        if self.version != version || !self.saving {
+        if self
+            .saving
+            .as_ref()
+            .is_none_or(|current| !Arc::ptr_eq(current, edit))
+        {
             return false;
         }
         self.update(snapshot);
-        if self.version != version {
+        if self.saving.take().is_none() {
             return true;
         }
-        self.saving = false;
-        if !saved {
+        if result == EditResult::Failed {
             self.hint = Some(tr!("Could not save the change"));
             return true;
         }
-        let undo = match edit {
-            CandidateEdit::Rank(mut change)
-                if !matches!(
-                    self.undo.as_deref(), Some(CandidateEdit::Rank(previous)) if previous == &change
-                ) =>
-            {
-                std::mem::swap(&mut change.before, &mut change.after);
-                Some(Box::new(CandidateEdit::Rank(change)))
-            }
-            CandidateEdit::Forget(key) => {
-                self.recent = Default::default();
-                self.snapshot
-                    .personal
-                    .stats
-                    .get(&key)
-                    .filter(|_| key.starts_with(JOINED))
-                    .map(|stat| Box::new(CandidateEdit::RestoreWord(key, *stat)))
-            }
-            _ => None,
-        };
+        if matches!(edit.change, CandidateEdit::Forget(_)) {
+            self.recent = Default::default();
+        }
         // Preserve all deferred configuration and dictionary changes.
-        let personal = std::sync::Arc::make_mut(&mut self.snapshot.personal);
+        let personal = Arc::make_mut(&mut self.snapshot.personal);
         personal.prefs = snapshot.personal.prefs.clone();
         personal.stats = snapshot.personal.stats.clone();
         self.decoder.reset();
         self.refresh(now);
-        self.undo = undo;
-        self.hint = self
-            .undo
-            .as_ref()
-            .map(|_| tr!("Undo in the Shift+F10 menu"));
+        if result != EditResult::Undone {
+            self.undo = edit.inverse.clone().map(Box::new);
+        }
+        self.hint = if result == EditResult::UndoFailed {
+            Some(tr!("Could not save the change"))
+        } else {
+            self.undo.as_ref().map(|_| tr!("Saved · Shift+Esc to undo"))
+        };
         true
     }
 }

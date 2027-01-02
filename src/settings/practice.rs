@@ -14,14 +14,17 @@ pub(super) fn install(s: &State, ui: Rc<Ui>) {
     let controller = ui.clone();
     s.on_press(move |event, mods, released| {
         if let Some(c) = event.chars().next() {
-            controller.input(practice_key(c, released), mods as u8);
+            controller.input(practice_key(c, mods as u8, released), mods as u8);
         }
     });
     s.on_choose(move |n| ui.input(Key::Click(n as usize), 0));
 }
 
-fn practice_key(c: char, released: bool) -> Key {
+fn practice_key(c: char, mods: u8, released: bool) -> Key {
     use slint::platform::Key as K;
+    if (c == char::from(K::F10) && mods == 1) || (c == char::from(K::Menu) && mods == 0) {
+        return Key::Menu(None);
+    }
     if c == char::from(K::Shift) || c == char::from(K::ShiftR) {
         return if released {
             Key::ShiftUp
@@ -110,11 +113,23 @@ impl Ui {
             }
         }
         s.set_practice(output.into());
-        let (preedit, pos) = session.preedit();
+        let preedit = session.display_preedit();
         // Measure the prefix in the actual display font. A cursor
         // glyph would change the layout and leak into the accessible value.
-        s.set_preedit_prefix(preedit_prefix(&preedit, pos).into());
-        s.set_composed(preedit.into());
+        s.set_preedit_prefix(preedit_prefix(&preedit.text, preedit.cursor).into());
+        s.set_underline_start(preedit_prefix(&preedit.text, preedit.underline.start).into());
+        s.set_underline_end(preedit_prefix(&preedit.text, preedit.underline.end).into());
+        s.set_composed(preedit.text.into());
+        s.set_practice_actions(session.menu.is_some());
+        if let Some(menu) = &session.menu {
+            let actions: Vec<SharedString> = menu.labels().map(Into::into).collect();
+            s.set_choices(ModelRc::new(VecModel::from(actions)));
+            s.set_chosen(menu.cursor as i32);
+            s.set_practice_page(SharedString::default());
+            s.set_practice_hint(menu.title(session).into());
+            return;
+        }
+        s.set_practice_hint(session.hint.unwrap_or_default().into());
         let n = session.page_size();
         let pages = session.candidates.len().div_ceil(n);
         if pages > 1 {
@@ -143,6 +158,10 @@ impl Ui {
         s.set_practice_english(s.get_english());
         s.set_practice("".into());
         s.set_preedit_prefix("".into());
+        s.set_underline_start("".into());
+        s.set_underline_end("".into());
+        s.set_practice_hint("".into());
+        s.set_practice_actions(false);
         s.set_composed("".into());
         s.set_practice_page(SharedString::default());
         s.set_choices(ModelRc::default());

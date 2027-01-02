@@ -7,6 +7,97 @@ const REMOTE: Option<&str> = Some("org.gnome.Mutter.RemoteDesktop");
 const SEAT: Option<&str> = Some("org.gnome.Mutter.RemoteDesktop.Session");
 const DISPLAY: &str = "wayland-quills-test";
 const CANDIDATES: &str = "quills@oksyd.github.io";
+const PROBE: &str = "geometry@quills.test";
+
+// Shell owns the native popup. Observe its stage coordinates in the private
+// test session only. The probe records no text and is never installed.
+fn install_probe(extensions: &Path) -> Result<()> {
+    let dir = extensions.join(PROBE);
+    fs::create_dir(&dir)?;
+    fs::write(
+        dir.join("metadata.json"),
+        serde_json::json!({
+            "uuid": PROBE, "name": "Test geometry", "description": "Test only",
+            "shell-version": ["50"]
+        })
+        .to_string(),
+    )?;
+    fs::write(
+        dir.join("extension.js"),
+        r#"
+        import GLib from 'gi://GLib';
+        import {getIBusManager} from 'resource:///org/gnome/shell/misc/ibusManager.js';
+        import {layoutManager} from 'resource:///org/gnome/shell/ui/main.js';
+        export default class Geometry {
+            enable() {
+                const popup = getIBusManager()._candidatePopup;
+                const caret = popup._dummyCursor;
+                const path = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'geometry']);
+                const rect = a => [...a.get_transformed_position(), ...a.get_transformed_size()];
+                let opens = 0;
+                let last;
+                this.signal = popup.connect('show', () => opens++);
+                this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
+                    const m = layoutManager.findMonitorForActor(caret);
+                    if (m) {
+                        const snapshot = JSON.stringify({
+                            opens, visible: popup.mapped, caret: rect(caret), popup: rect(popup),
+                            monitor: [m.x, m.y, m.width, m.height],
+                        });
+                        if (snapshot !== last) {
+                            GLib.file_set_contents(path, snapshot);
+                            last = snapshot;
+                        }
+                    }
+                    return GLib.SOURCE_CONTINUE;
+                });
+            }
+            disable() {
+                GLib.Source.remove(this.timer);
+                getIBusManager()._candidatePopup.disconnect(this.signal);
+            }
+        }
+    "#,
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Geometry {
+    opens: usize,
+    visible: bool,
+    caret: [f64; 4],
+    popup: [f64; 4],
+    monitor: [f64; 4],
+}
+
+async fn snapshot(dir: &Path) -> Result<Geometry> {
+    sleep(Duration::from_millis(180)).await;
+    Ok(serde_json::from_slice(&fs::read(dir.join("geometry"))?)?)
+}
+
+async fn geometry(dir: &Path, monitor_width: f64) -> Result<Geometry> {
+    let g = snapshot(dir).await?;
+    eprintln!("{g:?}");
+    let [mx, my, mw, mh] = g.monitor;
+    let [x, y, w, h] = g.popup;
+    let [cx, cy, _, ch] = g.caret;
+    ensure!(
+        g.visible && mw == monitor_width && w > 0. && h > 0. && ch > 0.,
+        "{g:?}"
+    );
+    ensure!(
+        x >= mx && y >= my && x + w <= mx + mw && y + h <= my + mh,
+        "clipped popup {g:?}"
+    );
+    ensure!(x <= cx + 32. && x + w >= cx - 32., "detached popup {g:?}");
+    let gap = (y - cy - ch).max(cy - y - h);
+    ensure!(
+        (-1.0..=32.0).contains(&gap),
+        "overlapping or distant popup {g:?}"
+    );
+    Ok(g)
+}
 
 fn desktop(name: &str, root: &Path) -> Command {
     let mut c = isolated(name, root);
@@ -43,7 +134,7 @@ struct Seat {
     path: OwnedObjectPath,
 }
 impl Seat {
-    async fn set_candidates_extension(&self, enable: bool) -> Result<()> {
+    async fn set_extension(&self, id: &str, enable: bool) -> Result<()> {
         let shell = zbus::Proxy::new(
             &self.bus,
             "org.gnome.Shell",
@@ -56,13 +147,11 @@ impl Seat {
         } else {
             ("DisableExtension", 2.0) // INACTIVE
         };
-        let accepted: bool = shell.call(method, &(CANDIDATES,)).await?;
+        let accepted: bool = shell.call(method, &(id,)).await?;
         ensure!(accepted, "Shell rejected {method}");
         // Enabling an extension loads the module asynchronously.
         for _ in 0..40 {
-            let reply = shell
-                .call_method("GetExtensionInfo", &(CANDIDATES,))
-                .await?;
+            let reply = shell.call_method("GetExtensionInfo", &(id,)).await?;
             let body = reply.body();
             let info: std::collections::HashMap<String, Variant<'_>> = body.deserialize()?;
             if info.get("state") == Some(&Variant::F64(state)) {
@@ -70,7 +159,7 @@ impl Seat {
             }
             sleep(Duration::from_millis(50)).await;
         }
-        let errors: Vec<String> = shell.call("GetExtensionErrors", &(CANDIDATES,)).await?;
+        let errors: Vec<String> = shell.call("GetExtensionErrors", &(id,)).await?;
         anyhow::bail!("{method} did not complete: {errors:?}")
     }
 
@@ -317,13 +406,18 @@ fn xwayland_app(dir: &Path, app: &mut Command) -> Result<()> {
 }
 
 async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
-    timeout(Duration::from_secs(38), async {
+    timeout(Duration::from_secs(65), async {
         let tmp = prepare(false)?;
         let dir = tmp.path();
         let test_extension = app == Editor::Gnome && !xwayland;
         if test_extension {
+            fs::write(
+                dir.join("cfg/quills/config.toml"),
+                "learning = false\npage_size = 9\n",
+            )?;
             let extensions = dir.join("share/gnome-shell/extensions");
             fs::create_dir_all(&extensions)?;
+            install_probe(&extensions)?;
             std::os::unix::fs::symlink(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("packaging/linux")
@@ -391,7 +485,17 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         let seat = Seat::open(dir).await?;
         seat.key(0xff1b).await?; // Leave the startup overview.
         let file = dir.join("check.txt");
-        fs::write(&file, "")?;
+        if test_extension {
+            ensure!(
+                desktop("gsettings", dir)
+                    .args(["set", "org.gnome.TextEditor", "wrap-text", "false"])
+                    .status()?
+                    .success()
+            );
+            fs::write(&file, "\n".repeat(110) + &"x".repeat(300))?;
+        } else {
+            fs::write(&file, "")?;
+        }
         let mut editor = app.command(dir)?;
         if xwayland {
             xwayland_app(dir, &mut editor)?;
@@ -415,10 +519,39 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             sleep(Duration::from_millis(120)).await;
         }
         ensure!(active, "GNOME did not activate Quills");
+        if test_extension {
+            seat.set_extension(PROBE, true).await?;
+            seat.shortcut(&[0xffe9], 0xffc7).await?; // Maximize.
+            seat.shortcut(&[0xffe3], 0xff57).await?; // End of the last long line.
+            seat.type_ascii(b"ni").await?;
+            let before = geometry(dir, 1920.).await?;
+            ensure!(
+                before.caret[0] >= 1860. && before.caret[1] >= 1380.,
+                "missed the bottom right corner {before:?}"
+            );
+            ensure!(
+                before.popup[1] < before.caret[1],
+                "popup should flip above the caret"
+            );
+            seat.key(b'='.into()).await?;
+            let after = geometry(dir, 1920.).await?;
+            assert_eq!(before.opens, after.opens);
+            assert_eq!(before.caret, after.caret);
+            assert_eq!(before.popup, after.popup);
+            seat.key(0xff1b).await?;
+            ensure!(!snapshot(dir).await?.visible, "Esc left a stale popup");
+            seat.shortcut(&[0xffe3], b'a'.into()).await?;
+            seat.key(0xff08).await?;
+        }
         seat.type_ascii(b"nihao").await?;
         if test_extension {
             // Apply the style to an open popup without losing the composition.
-            seat.set_candidates_extension(true).await?;
+            seat.set_extension(CANDIDATES, true).await?;
+            let start = geometry(dir, 1920.).await?;
+            seat.shortcut(&[0xffe1], 0xff0d).await?;
+            assert_eq!(geometry(dir, 1920.).await?.opens, start.opens);
+            seat.shortcut(&[0xffe1], 0xff0d).await?;
+            assert_eq!(geometry(dir, 1920.).await?.opens, start.opens);
             seat.shortcut(&[0xffe1], 0xffc7).await?; // Shift+F10
             seat.key(0xff1b).await?; // Back to the same candidate.
         }
@@ -427,6 +560,9 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         set_scale(dir, "1.5")?;
         sleep(Duration::from_millis(300)).await;
         seat.type_ascii(b"woqubasha3").await?;
+        if test_extension {
+            geometry(dir, 1280.).await?;
+        }
         // Home, Right, Right, apostrophe, space. Only the final composition
         // may be submitted. A duplicated or partial commit fails the check.
         for symbol in [0xff50, 0xff53, 0xff53, 0x27, 0x20] {
@@ -435,9 +571,25 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         app.check(&seat, &file, &["你好", "我去巴刹"]).await?;
         // GNOME's default move-to-monitor-right shortcut.
         seat.shortcut(&[0xffeb, 0xffe1], 0xff53).await?;
+        if test_extension {
+            seat.type_ascii(b"nibuxuyaoshuodezhemedasheng").await?;
+            let long = geometry(dir, 960.).await?;
+            ensure!(long.popup[3] > long.popup[2], "expected a vertical list");
+            seat.key(0xff1b).await?;
+            let path = format!("qingchakan/{}/demo.txt", "0".repeat(96));
+            seat.type_ascii(path.as_bytes()).await?;
+            geometry(dir, 960.).await?;
+            seat.shortcut(&[0xffe1], 0xffc7).await?;
+            geometry(dir, 960.).await?;
+            seat.key(0xff1b).await?;
+            seat.key(0xff1b).await?;
+        }
         seat.type_ascii(b"maicai").await?;
         if test_extension {
-            seat.set_candidates_extension(false).await?;
+            let short = geometry(dir, 960.).await?;
+            ensure!(short.popup[2] > short.popup[3], "expected a horizontal row");
+            seat.set_extension(CANDIDATES, false).await?;
+            seat.set_extension(PROBE, false).await?;
         }
         seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好", "我去巴刹", "买菜"])

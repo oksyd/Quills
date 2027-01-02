@@ -24,17 +24,17 @@ component KeyHint inherits HorizontalLayout {
 
 component Choices inherits Rectangle {
     callback choose(int);
-    // Keep the original page numbers, including when a 6–9 item page wraps.
-    private property <bool> wrap-page: State.choices.length > 5;
+    in property <bool> wrap-page;
     private property <int> columns: wrap-page ? ceil(State.choices.length / 2) : max(1, State.choices.length);
-    private property <bool> show-hint: !wrap-page && self.width >= 680px && selected-label.preferred-width <= 60px;
+    private property <bool> show-hint: State.practice-hint == "" && !wrap-page && self.width >= 680px && selected-label.preferred-width <= 60px;
     private property <length> label-size: wrap-page ? 16px : 19px;
     private property <length> inset: show-hint ? 38px : 26px;
     private property <length> available: self.width - (show-hint ? 132px : 0px);
-    private property <length> slot: min(show-hint ? 124px : 190px, available / columns);
-    private property <length> extra: min(available * 0.32,
-        max(0px, selected-label.preferred-width + inset + 16px - slot));
-    private property <length> cell: min(slot, (available - extra) / columns);
+    private property <length> slot: min(show-hint ? 124px : State.practice-actions ? 300px : 210px, available / columns);
+    private property <length> selected-width: clamp(selected-label.preferred-width + inset + 16px,
+        slot, min(available, slot + available * 0.32));
+    private property <length> cell: min(slot, (available - selected-width) / max(1, columns - 1));
+    private property <length> extra: selected-width - cell;
 
     selected-label := Text {
         visible: false;
@@ -91,16 +91,25 @@ component Choices inherits Rectangle {
 export component Practice inherits Rectangle {
     in property <bool> focus-on-open;
     in property <bool> compact;
-    private property <bool> show-hints: !compact || State.practice-english;
+    private property <bool> show-hints: !compact || State.practice-english || State.practice-hint != "";
     init => { if root.focus-on-open { input.focus(); } }
     private property <string> switch-key: Keyboard.bindings(State.shortcuts)[0].label;
     private property <bool> empty: State.practice == "" && State.composed == "";
     private property <length> inset: 20px;
+    // Base row count on the first choice so browsing a page never moves the controls below.
+    private property <bool> wrap-page: State.choices.length > 5 || (State.choices.length > 2
+        && (State.practice-actions || (first-label.preferred-width + 42px) * State.choices.length > self.width - 2 * inset));
+    first-label := Text {
+        visible: false;
+        text: State.choices.length > 0 ? State.choices[0] : "";
+        font-size: 19px;
+        accessible-role: none;
+    }
     private property <string> hint: State.practice-english ? @tr("English mode · type to practice") :
         State.scheme != 0 ? @tr("Try your double Pinyin layout") :
         @tr("Type nihao, then press Space");
 
-    height: State.choices.length > 5 ? 162px : root.show-hints || State.choices.length > 0 ? 134px : 90px;
+    height: root.wrap-page ? 162px : root.show-hints || State.choices.length > 0 ? 134px : 90px;
     border-radius: 13px;
     border-width: 1px;
     border-color: input.has-focus ? State.focus-color :
@@ -130,8 +139,12 @@ export component Practice inherits Rectangle {
             text: State.practice-page; font-size: 14px; color: State.muted;
             vertical-alignment: center; accessible-live-region: polite;
         }
-        if State.practice-page != "" && State.practice-keys != "": KeyHint {
+        if State.practice-page != "" && State.practice-keys != "" && State.practice-hint == "": KeyHint {
             key: State.practice-keys; label: @tr("Change page");
+        }
+        if State.practice-hint != "" && State.choices.length > 0: Text {
+            text: State.practice-hint; font-size: 14px; color: State.muted;
+            overflow: elide; accessible-live-region: polite;
         }
         Rectangle { horizontal-stretch: 1; }
         Image {
@@ -139,8 +152,9 @@ export component Practice inherits Rectangle {
             source: @image-url("../icons/shield.svg");
             colorize: State.muted;
             image-fit: contain;
+            accessible-label: State.practice-hint != "" && State.choices.length > 0 ? @tr("Learning is off here") : "";
         }
-        Text {
+        if State.practice-hint == "" || State.choices.length == 0: Text {
             text: @tr("Learning is off here");
             font-size: 14px;
             color: State.muted;
@@ -212,11 +226,19 @@ export component Practice inherits Rectangle {
             font-size: preedit.font-size;
             accessible-role: none;
         }
-        if State.composed != "": Rectangle {
-            x: preedit.x;
+        underline-start := Text {
+            visible: false; accessible-role: none;
+            text: State.underline-start; font-size: preedit.font-size;
+        }
+        underline-end := Text {
+            visible: false; accessible-role: none;
+            text: State.underline-end; font-size: preedit.font-size;
+        }
+        if State.underline-start != State.underline-end: Rectangle {
+            x: preedit.x + underline-start.preferred-width;
             y: 42px;
             height: 2px;
-            width: preedit.preferred-width;
+            width: underline-end.preferred-width - underline-start.preferred-width;
             background: State.dark ? #87a9d0 : #6681a2;
         }
         if input.has-focus: Rectangle {
@@ -258,7 +280,12 @@ export component Practice inherits Rectangle {
         font-size: 14px;
         vertical-alignment: center;
     }
-    if State.choices.length == 0 && root.show-hints && !State.practice-english: HorizontalLayout {
+    if State.choices.length == 0 && State.practice-hint != "": Text {
+        x: root.inset; y: 84px; height: 40px; width: parent.width - 2 * root.inset;
+        text: State.practice-hint; font-size: 14px; color: State.muted;
+        vertical-alignment: center; overflow: elide; accessible-live-region: polite;
+    }
+    if State.choices.length == 0 && State.practice-hint == "" && root.show-hints && !State.practice-english: HorizontalLayout {
         x: root.inset; y: 84px; height: 40px; width: parent.width - 2 * root.inset;
         alignment: start; spacing: 16px;
         KeyHint { key: "↑ ↓"; label: @tr("Browse candidates"); }
@@ -268,7 +295,8 @@ export component Practice inherits Rectangle {
     if State.choices.length > 0: Choices {
         x: root.inset;
         y: 84px;
-        height: State.choices.length > 5 ? 68px : 40px;
+        wrap-page: root.wrap-page;
+        height: root.wrap-page ? 68px : 40px;
         width: parent.width - 2 * root.inset;
         choose(index) => { input.focus(); State.choose(index); }
     }

@@ -54,7 +54,7 @@ impl Session {
             return false;
         };
         if self.conversion != Conversion::Pinyin
-            || self.saving
+            || self.saving.is_some()
             || c.end != self.input.len()
             || c.keys.len() < 2
             || !c.text.chars().all(is_han)

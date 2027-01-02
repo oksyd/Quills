@@ -284,8 +284,8 @@ msgid "Vertical"
 msgstr "竖排"
 
 msgctxt "CandidateSettings"
-msgid "Your desktop may override this layout."
-msgstr "实际排列方式取决于桌面环境。"
+msgid "Long rows stack vertically. Your desktop may override the layout."
+msgstr "横排过长时改为竖排，布局以桌面为准。"
 
 msgctxt "Choices"
 msgid "Select"
@@ -828,6 +828,14 @@ msgstr[0] "已开启 {n} 组"
 msgctxt "InputPage"
 msgid "Select a shortcut and press the new keys. Esc cancels. Set extra paging keys in Candidates."
 msgstr "点击快捷键后按下新键，Esc 取消。辅助翻页键可在「候选」中设置。"
+
+msgctxt "InputPage"
+msgid "Shift+Enter for plain text · Shift+F10 for candidate actions · Shift+Esc to undo ranking changes"
+msgstr "组字时按 Shift+Enter 临时输入原文，Shift+F10 管理候选，Shift+Esc 撤销排序调整。"
+
+msgctxt "InputPage"
+msgid "Use Shift+↑/↓ to move by syllable, Shift+Backspace/Delete to erase, or Shift+←/→ to edit a word."
+msgstr "按 Shift+↑/↓ 跨音节移动，Shift+退格键或 Shift+Delete 按音节删除，Shift+←/→ 局部改词。"
 
 msgctxt "InputPage"
 msgid "Typing assistance"
