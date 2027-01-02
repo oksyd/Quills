@@ -1,8 +1,17 @@
+## [0.1.17] - 2027-01-02
+
+### 🚀 Features
+
+- Add syllable editing, plain text mode and adaptive candidate lists
 ## [0.1.16] - 2027-01-01
 
 ### 🚀 Features
 
 - Add candidate actions, preserve technical text and fix DEB updates
+
+### ⚙️ Miscellaneous Tasks
+
+- Release quills version 0.1.16
 ## [0.1.15] - 2027-01-01
 
 ### 🚀 Features
