@@ -27,33 +27,46 @@ fn install_probe(extensions: &Path) -> Result<()> {
         r#"
         import GLib from 'gi://GLib';
         import {getIBusManager} from 'resource:///org/gnome/shell/misc/ibusManager.js';
-        import {layoutManager} from 'resource:///org/gnome/shell/ui/main.js';
+        import {layoutManager, overview} from 'resource:///org/gnome/shell/ui/main.js';
         export default class Geometry {
             enable() {
                 const popup = getIBusManager()._candidatePopup;
                 const caret = popup._dummyCursor;
+                const search = overview.searchEntry.clutter_text;
                 const path = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'geometry']);
                 const rect = a => [...a.get_transformed_position(), ...a.get_transformed_size()];
                 let opens = 0;
                 let last;
-                this.signal = popup.connect('show', () => opens++);
-                this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
+                let firstSearch;
+                this.signal = popup.connect('show', () => {
+                    opens++;
+                    firstSearch = null;
+                });
+                this.paint = global.stage.connect('after-paint', () => {
+                    if (!firstSearch && popup.mapped && global.stage.key_focus === search &&
+                        overview.dash.showAppsButton.checked) {
+                        const [x, y] = search.get_transformed_position();
+                        const cursor = search.get_cursor_rect();
+                        firstSearch = [
+                            x + cursor.get_x(), y + cursor.get_y() + cursor.get_height(),
+                            ...popup.get_transformed_position(),
+                        ];
+                    }
                     const m = layoutManager.findMonitorForActor(caret);
                     if (m) {
                         const snapshot = JSON.stringify({
                             opens, visible: popup.mapped, caret: rect(caret), popup: rect(popup),
-                            monitor: [m.x, m.y, m.width, m.height],
+                            monitor: [m.x, m.y, m.width, m.height], firstSearch,
                         });
                         if (snapshot !== last) {
                             GLib.file_set_contents(path, snapshot);
                             last = snapshot;
                         }
                     }
-                    return GLib.SOURCE_CONTINUE;
                 });
             }
             disable() {
-                GLib.Source.remove(this.timer);
+                global.stage.disconnect(this.paint);
                 getIBusManager()._candidatePopup.disconnect(this.signal);
             }
         }
@@ -69,6 +82,8 @@ struct Geometry {
     caret: [f64; 4],
     popup: [f64; 4],
     monitor: [f64; 4],
+    #[serde(rename = "firstSearch")]
+    first_search: Option<[f64; 4]>,
 }
 
 async fn snapshot(dir: &Path) -> Result<Geometry> {
@@ -97,6 +112,36 @@ async fn geometry(dir: &Path, monitor_width: f64) -> Result<Geometry> {
         "overlapping or distant popup {g:?}"
     );
     Ok(g)
+}
+
+async fn app_search(seat: &Seat, dir: &Path, monitor_width: f64) -> Result<()> {
+    // Type to focus the app grid's search entry. Its popup can jump from the
+    // origin to the caret in a single frame, well before a settled snapshot.
+    for _ in 0..2 {
+        seat.key(0xffeb).await?; // Super
+    }
+    sleep(Duration::from_millis(300)).await;
+    for toggle in [false, true] {
+        if toggle {
+            seat.key(0xffe1).await?; // Commit the spelling and switch to Latin.
+            ensure!(!snapshot(dir).await?.visible, "Shift left a stale popup");
+            seat.key(0xffe1).await?; // Resume Pinyin in the search entry.
+        }
+        seat.type_ascii(b"n").await?;
+        let g = geometry(dir, monitor_width).await?;
+        let [cx, bottom, x, y] = g
+            .first_search
+            .context("app search did not show candidates")?;
+        ensure!(
+            (x - cx).abs() <= 32. && (-1.0..=32.0).contains(&(y - bottom)),
+            "first frame detached from app search {g:?}"
+        );
+    }
+    for _ in 0..3 {
+        seat.key(0xff1b).await?; // Clear search, leave the app grid and close the overview.
+    }
+    ensure!(!snapshot(dir).await?.visible, "popup survived search");
+    Ok(())
 }
 
 fn desktop(name: &str, root: &Path) -> Command {
@@ -540,6 +585,7 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             assert_eq!(before.popup, after.popup);
             seat.key(0xff1b).await?;
             ensure!(!snapshot(dir).await?.visible, "Esc left a stale popup");
+            app_search(&seat, dir, 1920.).await?;
             seat.shortcut(&[0xffe3], b'a'.into()).await?;
             seat.key(0xff08).await?;
         }
@@ -569,6 +615,9 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             seat.key(symbol).await?;
         }
         app.check(&seat, &file, &["你好", "我去巴刹"]).await?;
+        if test_extension {
+            app_search(&seat, dir, 1280.).await?;
+        }
         // GNOME's default move-to-monitor-right shortcut.
         seat.shortcut(&[0xffeb, 0xffe1], 0xff53).await?;
         if test_extension {

@@ -373,6 +373,32 @@ async fn exercise_candidate_actions() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires private IBus and D-Bus daemons"]
+async fn shell_focus_with_a_stationary_caret() -> Result<()> {
+    let rig = launch(false).await?;
+    let id = activate_context(&rig.bus, "gnome-shell").await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), id.as_str(), CTX.unwrap()).await?;
+    let mut tables = ctx.receive_signal("UpdateLookupTable").await?;
+    for cancel in [false, true] {
+        ctx.call::<_, _, ()>("FocusOut", &()).await?;
+        ctx.call::<_, _, ()>("FocusIn", &()).await?;
+        assert!(process(&rig.bus, &id, b'n'.into()).await?);
+        if cancel {
+            assert!(process(&rig.bus, &id, 0xff1b).await?);
+        }
+        // A client that never sends SetCursorLocation must still see the
+        // current composition, but a cancelled one must never reappear.
+        let mut visible = 0;
+        while let Ok(Some(message)) = timeout(Duration::from_millis(180), tables.next()).await {
+            let (_, show) = message.body().deserialize::<(Variant<'_>, bool)>()?;
+            visible += usize::from(show);
+        }
+        assert_eq!(visible, usize::from(!cancel));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
 async fn composition_presentation_and_property_switches() -> Result<()> {
     let rig = launch(false).await?;
     let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
@@ -811,12 +837,12 @@ async fn activate(bus: &Connection, quills: &mut Process) -> Result<OwnedObjectP
         );
         sleep(Duration::from_millis(4)).await;
     }
-    activate_context(bus).await
+    activate_context(bus, "gtk4:quills-test").await
 }
 
-async fn activate_context(bus: &Connection) -> Result<OwnedObjectPath> {
+async fn activate_context(bus: &Connection, client: &str) -> Result<OwnedObjectPath> {
     let reply = bus
-        .call_method(BUS, ROOT, BUS, "CreateInputContext", &("gtk4:quills-test",))
+        .call_method(BUS, ROOT, BUS, "CreateInputContext", &(client,))
         .await?;
     let ctx: OwnedObjectPath = reply.body().deserialize()?;
     bus.call_method(
@@ -864,7 +890,7 @@ async fn installed_component_first_input() -> Result<()> {
                 && String::from_utf8(check.stdout)?.contains("Quills engine registered")
         );
         ensure!(!dir.join("data/quills").exists() && !dir.join("cfg/quills").exists());
-        let ctx = activate_context(&bus).await?;
+        let ctx = activate_context(&bus, "gtk4:quills-test").await?;
         let mut stream = zbus::MessageStream::from(&bus);
         for byte in b"nihao " {
             ensure!(process(&bus, &ctx, (*byte).into()).await?);

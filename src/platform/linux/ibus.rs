@@ -19,7 +19,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::Instant};
 use zbus::{
     OwnedObjectPath, Variant,
     object_server::{ObjectServer, SignalEmitter},
@@ -244,11 +244,40 @@ impl Focus {
     }
 }
 
+// GNOME's app search focuses its entry on the first printable key. Allow a
+// frame at 30 Hz plus scheduling time for the entry to get its own caret.
+const SHELL_FOCUS_WINDOW: Duration = Duration::from_millis(40);
+
+struct ShellFocus {
+    entered: Instant,
+    first_x: Option<i32>,
+}
+
+impl ShellFocus {
+    fn new() -> Self {
+        Self {
+            entered: Instant::now(),
+            first_x: None,
+        }
+    }
+
+    fn advanced(&mut self, x: i32, width: i32, height: i32) -> bool {
+        if height <= 0 {
+            return false;
+        }
+        // Initial layout can move the caret by its own width before the
+        // first character advances it.
+        let start = *self.first_x.get_or_insert(x);
+        x.abs_diff(start) > width.max(0) as u32
+    }
+}
+
 struct Context {
     session: Session,
     service: Service,
     caps: u32,
     focus: Focus,
+    shell_focus: Option<ShellFocus>,
     surrounding_requested: bool,
     preedit: Option<Preedit>,
     auxiliary: Option<String>,
@@ -275,6 +304,7 @@ impl Context {
 
     fn blur(&mut self) {
         self.focus = Focus::Idle;
+        self.shell_focus = None;
         self.surrounding_requested = false;
         self.session.blur();
     }
@@ -282,6 +312,9 @@ impl Context {
     async fn render(&mut self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
         let s = &self.session;
         let preedit = panel_preedit(s.display_preedit());
+        if self.preedit.is_some() && !s.composing() {
+            self.shell_focus = None;
+        }
         // Replacing identical preedit text can move the application's caret
         // and reanchor the native popup during a simple page change.
         if self.preedit.as_ref() != Some(&preedit) {
@@ -298,6 +331,11 @@ impl Context {
                 )
                 .await?;
             self.preedit = s.composing().then_some(preedit);
+        }
+        // Shell needs the inline preedit to move its caret. Keep both popup
+        // surfaces closed until that happens, even if another key arrives.
+        if s.composing() && self.shell_focus.is_some() {
+            return Ok(());
         }
         // Show the incoming surface before hiding the outgoing one. Shell
         // closes the popup when both the lookup and the hint are hidden.
@@ -339,6 +377,7 @@ impl Context {
     ) -> zbus::Result<()> {
         let view = self.service.view();
         let remembered = app.as_deref().and_then(|id| self.service.recalled(id));
+        self.shell_focus = None;
         if self.focus.enter(id) {
             self.session.identify(app, remembered);
         } else {
@@ -399,6 +438,7 @@ impl Factory {
             service: self.service.clone(),
             caps: 0,
             focus: Focus::Idle,
+            shell_focus: None,
             surrounding_requested: false,
             preedit: None,
             auxiliary: None,
@@ -487,6 +527,27 @@ impl Engine {
         });
     }
 
+    // The entry and its inline preedit can take separate frames to lay out.
+    // Bound the wait for clients that never advance the caret during preedit.
+    fn schedule_popup(&self, e: &SignalEmitter<'_>, entered: Instant) {
+        let weak = Arc::downgrade(&self.0);
+        let emitter = e.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(entered + SHELL_FOCUS_WINDOW * 2).await;
+            let Some(context) = weak.upgrade() else {
+                return;
+            };
+            let mut ctx = context.lock().await;
+            if ctx.shell_focus.as_ref().map(|f| f.entered) != Some(entered) {
+                return;
+            }
+            ctx.shell_focus = None;
+            if ctx.session.composing() {
+                let _ = ctx.render(&emitter).await;
+            }
+        });
+    }
+
     async fn apply(
         &self,
         e: &SignalEmitter<'_>,
@@ -518,6 +579,16 @@ impl Engine {
             ctx.menu(e).await?;
         }
         ctx.sync_surrounding(e).await?;
+        if !previous
+            && ctx.session.composing()
+            && let Some(focus) = &ctx.shell_focus
+        {
+            if focus.entered.elapsed() < SHELL_FOCUS_WINDOW {
+                self.schedule_popup(e, focus.entered);
+            } else {
+                ctx.shell_focus = None;
+            }
+        }
         if action.handled || (previous && !ctx.session.composing()) {
             ctx.render(e).await?;
         }
@@ -592,12 +663,12 @@ impl Engine {
         client: &str,
         #[zbus(signal_emitter)] e: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        Ok(self
-            .0
-            .lock()
-            .await
-            .focus(Some(path.into()), app_id(client), &e)
-            .await?)
+        let mut ctx = self.0.lock().await;
+        ctx.focus(Some(path.into()), app_id(client), &e).await?;
+        if client == "gnome-shell" && !ctx.session.composing() {
+            ctx.shell_focus = Some(ShellFocus::new());
+        }
+        Ok(())
     }
     async fn focus_out(
         &self,
@@ -630,7 +701,24 @@ impl Engine {
     async fn disable(&self, #[zbus(signal_emitter)] e: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
         self.focus_out(e).await
     }
-    fn set_cursor_location(&self, _x: i32, _y: i32, _width: i32, _height: i32) {}
+    async fn set_cursor_location(
+        &self,
+        x: i32,
+        _y: i32,
+        width: i32,
+        height: i32,
+        #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let mut ctx = self.0.lock().await;
+        if ctx.session.composing()
+            && let Some(focus) = &mut ctx.shell_focus
+            && focus.advanced(x, width, height)
+        {
+            ctx.shell_focus = None;
+            ctx.render(&e).await?;
+        }
+        Ok(())
+    }
     async fn set_capabilities(
         &self,
         caps: u32,
@@ -815,6 +903,20 @@ pub async fn run(service: Service) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_caret_must_advance_past_its_initial_layout() {
+        let mut focus = ShellFocus::new();
+        assert!(!focus.advanced(0, 0, 0));
+        assert!(!focus.advanced(814, 2, 17));
+        assert!(!focus.advanced(816, 2, 17));
+        assert!(focus.advanced(825, 2, 17));
+
+        let mut focus = ShellFocus::new();
+        assert!(!focus.advanced(0, 0, 17));
+        assert!(focus.advanced(-8, 0, 17));
+    }
+
     #[test]
     fn late_focus_id_preserves_only_the_current_context() {
         let view = crate::engine::fixture();
