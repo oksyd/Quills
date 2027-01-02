@@ -1,3 +1,8 @@
+## [0.1.19] - 2027-01-02
+
+### 🚀 Features
+
+- Show a quill and the active input mode in the GNOME top bar
 ## [0.1.18] - 2027-01-02
 
 ### 🚀 Features
@@ -7,6 +12,10 @@
 ### 🐛 Bug Fixes
 
 - Anchor the candidate popup
+
+### ⚙️ Miscellaneous Tasks
+
+- Release quills version 0.1.18
 ## [0.1.17] - 2027-01-02
 
 ### 🚀 Features
