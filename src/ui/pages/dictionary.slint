@@ -47,6 +47,7 @@ component Disclosure inherits Action {
 
 component EntryList inherits Card {
     in property <bool> phrases;
+    private property <bool> hidden: !phrases && Dictionary.hidden-only;
     private property <bool> waiting: pending.running || Dictionary.searching;
     init => { Dictionary.search(); }
     pending := Timer {
@@ -71,11 +72,19 @@ component EntryList inherits Card {
             }
             accepted => { pending.stop(); Dictionary.search(); }
         }
+        if !root.phrases: CheckBox {
+            text: @tr("Hidden only");
+            checked <=> Dictionary.hidden-only;
+            toggled => { pending.stop(); Dictionary.search(); }
+        }
         Action {
             label: root.phrases ? @tr("New phrase") : @tr("New word");
             width: title.preferred-width + 32px; height: 36px;
             background: self.hovered ? State.primary.darker(10%) : State.primary;
-            activate => { Dictionary.edit({weight: "1000"}); }
+            activate => {
+                if root.hidden { Dictionary.hidden-only = false; }
+                Dictionary.edit({weight: "1000"});
+            }
             title := Text {
                 text: parent.label; color: State.on-primary; font-weight: 550;
                 horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
@@ -96,12 +105,14 @@ component EntryList inherits Card {
             horizontal-alignment: center;
             text: root.waiting ? @tr("Searching…")
                 : Dictionary.current.query != "" ? @tr("No matches")
+                : root.hidden ? @tr("No hidden candidates")
                 : root.phrases ? @tr("No phrases yet") : @tr("No words yet");
         }
         if !root.waiting: Help {
             horizontal-alignment: center;
             text: Dictionary.search-error != "" ? Dictionary.search-error
                 : Dictionary.current.query != "" ? @tr("Try a different word or spelling.")
+                : root.hidden ? @tr("Candidates you hide while typing will appear here.")
                 : root.phrases ? @tr("Type a short trigger to insert a longer phrase.")
                 : @tr("Add names and terms to your Pinyin suggestions.");
         }
@@ -113,17 +124,43 @@ component EntryList inherits Card {
     if Dictionary.results.length > 0: ListView {
         height: min(7, Dictionary.results.length) * 42px;
         horizontal-scrollbar-policy: always-off;
-        for item in Dictionary.results: Action {
+        for item[i] in Dictionary.results: HorizontalLayout {
             height: 42px;
-            label: item.label;
-            activate => { Dictionary.edit(item); }
-            HorizontalLayout {
-                padding-left: 10px; padding-right: 12px; cross-axis-alignment: center;
-                Text {
-                    text: item.label; color: State.ink; horizontal-stretch: 1;
-                    min-width: 0px; overflow: elide; accessible-role: none;
+            private property <bool> can-sort: root.phrases && item.reading.starts-with(Dictionary.current.query);
+            private property <bool> up: can-sort && i > 0 && Dictionary.results[i - 1].reading == item.reading;
+            private property <bool> down: can-sort && i + 1 < Dictionary.results.length && Dictionary.results[i + 1].reading == item.reading;
+            Action {
+                horizontal-stretch: 1; min-width: 0px;
+                enabled: !Dictionary.searching;
+                label: root.hidden ? @tr("Restore {}", description.text) : description.text;
+                activate => {
+                    if root.hidden { Dictionary.restore-hidden(item); }
+                    else { Dictionary.edit(item); }
                 }
-                Chevron { direction: Direction.right; }
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 12px; cross-axis-alignment: center;
+                    description := Text {
+                        text: item.input == "" ? item.label
+                            : item.word + "    ·    " + item.input + "    ·    " + State.schemes[item.scheme]
+                                + (root.hidden ? "" : "    ·    " + item.label);
+                        color: State.ink; horizontal-stretch: 1;
+                        min-width: 0px; overflow: elide; accessible-role: none;
+                    }
+                    if !root.hidden && !up && !down: Chevron { direction: Direction.right; }
+                    if root.hidden: Text { text: @tr("Restore"); color: State.ink; accessible-role: none; }
+                }
+            }
+            if up || down: HorizontalLayout {
+                for earlier in [true, false]: Action {
+                    width: 38px;
+                    enabled: !Dictionary.searching && (earlier ? up : down);
+                    label: earlier ? @tr("Move {} up", item.label) : @tr("Move {} down", item.label);
+                    activate => { Dictionary.move-phrase(i, earlier); }
+                    Chevron {
+                        direction: earlier ? Direction.up : Direction.down;
+                        opacity: parent.enabled ? 1 : 0.28;
+                    }
+                }
             }
         }
     }
@@ -196,6 +233,18 @@ component MyEntries inherits Card {
     init => {
         root.prefs = Dictionary.current.entry.input != "";
         root.details = Dictionary.current.entry.note != "" || Dictionary.current.entry.weight != "1000";
+        if !root.existing && !root.phrases && Dictionary.current.entry.word != "" {
+            suggest.start();
+        }
+    }
+    suggest := Timer {
+        interval: 150ms; running: false;
+        triggered => {
+            self.stop();
+            if Dictionary.tab == 0 && Dictionary.current.editing && !root.existing {
+                Dictionary.suggest-reading(Dictionary.current.entry.word);
+            }
+        }
     }
     changed prefs => {
         if root.prefs && Dictionary.current.entry.scheme == 0 && Dictionary.current.entry.input == "" {
@@ -220,6 +269,14 @@ component MyEntries inherits Card {
             enabled: root.editable;
             placeholder-text: @tr("e.g. 组屋");
             accessible-label: @tr("Word");
+            edited => {
+                if !root.existing {
+                    Dictionary.readings = [];
+                    if !Dictionary.current.manual-reading { Dictionary.current.entry.reading = ""; }
+                    suggest.stop();
+                    if self.text != "" { suggest.start(); }
+                }
+            }
         }
         FieldLabel { text: @tr("Pinyin"); horizontal-alignment: center; }
         LineEdit {
@@ -227,6 +284,30 @@ component MyEntries inherits Card {
             enabled: root.editable;
             placeholder-text: "zu wu";
             accessible-label: @tr("Pinyin");
+            edited => { Dictionary.current.manual-reading = true; }
+        }
+    }
+    if !root.phrases && !root.existing && Dictionary.readings.length > 1: HorizontalLayout {
+        spacing: 8px; alignment: start; cross-axis-alignment: center;
+        Text { text: @tr("Readings"); font-size: 14px; color: State.muted; }
+        for reading in Dictionary.readings: Action {
+            private property <bool> active: Dictionary.current.entry.reading == reading;
+            width: min(option.preferred-width + 20px, (parent.width - 110px) / Dictionary.readings.length);
+            height: 32px;
+            label: reading;
+            enabled: root.editable;
+            accessible-role: radio-button; accessible-checkable: true; accessible-checked: active;
+            background: self.active || self.hovered ? State.soft : transparent;
+            activate => {
+                Dictionary.current.entry.reading = reading;
+                Dictionary.current.manual-reading = false;
+            }
+            option := Text {
+                x: 9px; width: parent.width - 18px;
+                text: reading; color: parent.active ? State.ink : State.muted; overflow: elide;
+                vertical-alignment: center; horizontal-alignment: center;
+                accessible-role: none;
+            }
         }
     }
     if root.phrases: HorizontalLayout {
@@ -488,6 +569,7 @@ component ExtensionList inherits VerticalLayout {
 
 component Transfer inherits Card {
     private property <bool> exporting;
+    private property <bool> busy: State.browsing || State.importing;
     DictionarySections {
         labels: [@tr("Import"), @tr("Export")];
         selected: root.exporting ? 1 : 0;
@@ -499,46 +581,70 @@ component Transfer inherits Card {
             }
         }
     }
-    Help {
-        text: root.exporting
-            ? @tr("Create a plain text TSV with personal words only. Choose a new filename.")
-            : @tr("Use UTF-8 TSV with word, reading, weight and note. Preview changes before importing.");
+    HorizontalLayout {
+        spacing: 14px; cross-axis-alignment: center;
+        ComboBox {
+            width: 140px;
+            accessible-label: @tr("Entry type");
+            model: [@tr("Words"), @tr("Phrases")];
+            current-index: State.transfer-phrases ? 1 : 0;
+            enabled: !root.busy;
+            selected(value) => { State.transfer-phrases = self.current-index == 1; }
+        }
+        Help {
+            text: State.transfer-phrases
+                ? root.exporting ? @tr("JSON Lines preserves triggers, line breaks and order.")
+                    : @tr("Choose a Quills JSON Lines file or a Rime custom phrase table.")
+                : root.exporting ? @tr("Create a plain text TSV with personal words only. Choose a new filename.")
+                    : @tr("Choose a Quills TSV or a Rime Pinyin dictionary, export or userdb.txt snapshot.");
+        }
     }
     HorizontalLayout {
         spacing: 10px;
         LineEdit {
             text <=> State.file;
-            enabled: !State.browsing;
-            placeholder-text: root.exporting ? @tr("New file") : @tr("Personal word list");
+            enabled: !root.busy;
+            placeholder-text: root.exporting ? @tr("New file")
+                : State.transfer-phrases ? @tr("Phrase list") : @tr("Personal word list");
             accessible-label: self.placeholder-text;
         }
         Button {
             text: root.exporting ? @tr("Save as…") : @tr("Choose file…");
-            enabled: !State.browsing;
+            enabled: !root.busy;
             clicked => { State.action(root.exporting ? "browse-export" : "browse-import"); }
         }
     }
     if !root.exporting: CheckBox {
-        text: @tr("Overwrite conflicting words");
+        text: State.transfer-phrases ? @tr("Update conflicting phrase order") : @tr("Overwrite conflicting words");
         checked <=> State.overwrite;
+        enabled: !root.busy;
     }
     if !root.exporting && State.file-preview != "": Help { text: State.file-preview; }
     HorizontalLayout {
         alignment: end; spacing: 10px;
-        if !root.exporting: Button {
+        if !root.exporting && !State.confirm.starts-with("true|"): Button {
             text: @tr("Preview");
-            enabled: !State.browsing && State.file != "" && !State.confirm.starts-with("pending|");
+            enabled: !root.busy && State.file != "" && !State.confirm.starts-with("pending|");
             clicked => { State.action("preview-import"); }
         }
-        if !root.exporting: Button {
+        if !root.exporting && State.confirm.starts-with("true|"): Button {
             text: @tr("Confirm import");
-            enabled: !State.browsing && State.confirm.starts-with("true|");
+            enabled: !root.busy && State.confirm.starts-with("true|");
             clicked => { State.action("import"); }
         }
         if root.exporting: Button {
-            text: @tr("Export words");
-            enabled: !State.browsing && State.file != "";
+            text: State.transfer-phrases ? @tr("Export phrases") : @tr("Export words");
+            enabled: !root.busy && State.file != "";
             clicked => { State.action("export"); }
+        }
+    }
+    if !root.exporting && State.undo-import != "" && State.undo-phrases == State.transfer-phrases: HorizontalLayout {
+        spacing: 12px; cross-axis-alignment: center;
+        Help { horizontal-stretch: 1; text: @tr("Undo the last import in this session. Later edits are kept."); }
+        Button {
+            text: @tr("Undo import");
+            enabled: !root.busy && !State.confirm.starts-with("pending|");
+            clicked => { State.action("undo-import"); }
         }
     }
 }

@@ -1,19 +1,48 @@
 //! The desktop picker reads launcher names only. Rules always use the
 //! application ID reported by IBus, never a window title or an executable.
-use super::{AppOption, AppRow, ConflictRow, Preferences, SettingsWindow, State};
+use super::{AppOption, AppRow, ConflictRow, Preferences, SettingsWindow, State, Ui};
 use crate::{
-    config::{Config, Mode, SyncConfig},
+    config::{Config, Mode, SyncConfig, valid_app_id},
     engine::learning::Preference,
-    storage::{Record, replicas::Conflict},
+    platform::management,
+    storage::{Record, Request, replicas::Conflict},
     sync::{Credentials, authorize},
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::rc::Rc;
 use std::{
     collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
 };
 use tokio::runtime::Handle;
+
+impl Ui {
+    pub(super) fn refresh_app_rules(self: &Rc<Self>) {
+        let before = self.saved.borrow().apps.clone();
+        let paths = self.paths.clone();
+        let read = self.rt.spawn_blocking(move || Config::load(&paths));
+        let weak = Rc::downgrade(self);
+        let _ = slint::spawn_local(async move {
+            let Ok((current, None)) = read.await else {
+                return;
+            };
+            let Some(ui) = weak.upgrade() else { return };
+            if current.apps == before
+                || ui.pending.borrow().is_some()
+                || ui.saved.borrow().apps != before
+                || ui.draft.borrow().apps != before
+            {
+                return;
+            }
+            if let Some(window) = ui.window.upgrade() {
+                app_list(&window.global::<State>(), &current);
+                ui.saved.borrow_mut().apps.clone_from(&current.apps);
+                ui.draft.borrow_mut().apps = current.apps;
+            }
+        });
+    }
+}
 
 pub(super) fn app_list(s: &State, config: &Config) {
     let rules = config
@@ -78,14 +107,6 @@ pub(super) fn conflicts(s: &State, pending: Vec<Conflict>) {
         .into(),
     );
     s.set_conflicts(ModelRc::new(VecModel::from(entries)));
-}
-
-// Match the identifier alphabet accepted by the IBus bridge.
-fn valid_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 200
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
 fn desktop_name(contents: &str, en: bool) -> Option<&str> {
@@ -170,11 +191,46 @@ fn desktop_entries(roots: &[PathBuf], en: bool) -> Vec<(String, String)> {
 
 fn application_id(path: &Path) -> Option<&str> {
     let id = path.file_name()?.to_str()?.strip_suffix(".desktop")?;
-    valid_id(id).then_some(id)
+    valid_app_id(id).then_some(id)
+}
+
+async fn recent_apps() -> Option<Vec<String>> {
+    let bus = zbus::Connection::session().await.ok()?;
+    management::remote(&bus, &Request::RecentApps)
+        .await
+        .ok()?
+        .data()
+        .ok()
+}
+
+fn app_options(mut installed: Vec<(String, String)>, recent: Vec<String>) -> Vec<AppOption> {
+    let mut entries = Vec::with_capacity(installed.len() + recent.len());
+    for id in recent.into_iter().filter(|id| valid_app_id(id)) {
+        let name = installed
+            .iter()
+            .position(|(_, key)| key == &id)
+            .map(|i| installed.remove(i).0)
+            .unwrap_or_else(|| id.clone());
+        entries.push(AppOption {
+            name: name.into(),
+            id: id.into(),
+            recent: true,
+        });
+    }
+    entries.extend(installed.into_iter().map(|(name, id)| AppOption {
+        name: name.into(),
+        id: id.into(),
+        recent: false,
+    }));
+    entries
 }
 
 fn filter(window: &SettingsWindow, query: &str) {
     let prefs = window.global::<Preferences>();
+    if prefs.get_scanning() {
+        // The scan will use the latest search text when it completes.
+        return;
+    }
     let query = query.trim().to_lowercase();
     let apps = prefs
         .get_applications()
@@ -199,24 +255,36 @@ pub(super) fn install(window: &SettingsWindow, rt: Handle) {
             return;
         }
         p.set_scanning(true);
-        let en = window.global::<State>().get_en();
+        let state = window.global::<State>();
+        let en = state.get_en();
+        let include_recent = state.get_learning() && !state.get_privacy();
         let handle = weak.clone();
-        loader.spawn_blocking(move || {
-            let entries = desktop_entries(&roots(), en);
+        let installed = loader.spawn_blocking(move || desktop_entries(&roots(), en));
+        loader.spawn(async move {
+            let recent = if include_recent {
+                tokio::time::timeout(std::time::Duration::from_millis(500), recent_apps())
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            };
+            let entries = installed.await.unwrap_or_default();
             let _ = handle.upgrade_in_event_loop(move |w| {
                 let p = w.global::<Preferences>();
                 p.set_scanning(false);
-                if w.global::<State>().get_en() != en {
+                let s = w.global::<State>();
+                if s.get_en() != en {
                     p.invoke_load_apps();
                     return;
                 }
-                let entries = entries
-                    .into_iter()
-                    .map(|(name, id)| AppOption {
-                        name: name.into(),
-                        id: id.into(),
-                    })
-                    .collect::<Vec<_>>();
+                let recent = if s.get_privacy() || !s.get_learning() {
+                    vec![]
+                } else {
+                    recent
+                };
+                let entries = app_options(entries, recent);
                 p.set_applications(ModelRc::new(VecModel::from(entries)));
                 filter(&w, &p.get_query());
             });
@@ -249,7 +317,7 @@ pub(super) fn install(window: &SettingsWindow, rt: Handle) {
         let s = window.global::<State>();
         let id = id.trim();
         let rule = s.get_rules().iter().find(|r| r.id.as_str() == id);
-        if rule.is_none() && !valid_id(id) {
+        if rule.is_none() && !valid_app_id(id) {
             s.set_notice(
                 tr!("Use letters, numbers, dots, dashes and underscores in the app ID.").into(),
             );
@@ -369,6 +437,27 @@ mod tests {
     }
 
     #[test]
+    fn recent_ids_keep_the_reported_spelling_and_precede_other_launchers() {
+        let apps = app_options(
+            vec![
+                ("Browser".into(), "browser".into()),
+                ("Editor".into(), "org.Editor".into()),
+            ],
+            vec!["org.Editor".into(), "Unknown ID".into(), "editor".into()],
+        );
+        assert_eq!(
+            apps.iter()
+                .map(|app| (app.name.as_str(), app.id.as_str(), app.recent))
+                .collect::<Vec<_>>(),
+            [
+                ("Editor", "org.Editor", true),
+                ("editor", "editor", true),
+                ("Browser", "browser", false)
+            ]
+        );
+    }
+
+    #[test]
     fn picker_uses_localized_visible_launchers_and_respects_overrides() {
         let temp = tempfile::tempdir().unwrap();
         let roots = [temp.path().join("user"), temp.path().join("system")];
@@ -396,7 +485,7 @@ mod tests {
             desktop_entries(&roots, true),
             [("Editor".into(), "com.editor".into())]
         );
-        assert!(!valid_id("org name"));
-        assert!(valid_id("org.sample-App_3"));
+        assert!(!valid_app_id("org name"));
+        assert!(valid_app_id("org.sample-App_3"));
     }
 }

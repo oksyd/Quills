@@ -1,6 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
 import { EntryRow, AppRow, Chevron, ConflictRow, Direction, DomainRow, InputGroup, SourceIssue, State, Action, CandidateStyle, StyleIssue } from "components/common.slint";
 import { Header } from "components/header.slint";
+import { SearchHit } from "components/common.slint";
+import { SettingsSearch } from "components/search.slint";
 import { Footer } from "components/footer.slint";
 import { GeneralPage } from "pages/general.slint";
 import { Keyboard, ShortcutBinding } from "components/keyboard.slint";
@@ -10,12 +12,12 @@ import { PrivacyPage } from "pages/data.slint";
 import { AppsPage, Preferences, AppOption } from "pages/preferences.slint";
 import { AboutPage } from "pages/about.slint";
 import { Dictionary, EntryDraft, EntryChange } from "components/entries.slint";
-export { EntryRow, EntryDraft, EntryChange, Dictionary, AppRow, ConflictRow, DomainRow, InputGroup, SourceIssue, State, Keyboard, ShortcutBinding, Preferences, AppOption, CandidateStyle, StyleIssue }
+export { SearchHit, EntryRow, EntryDraft, EntryChange, Dictionary, AppRow, ConflictRow, DomainRow, InputGroup, SourceIssue, State, Keyboard, ShortcutBinding, Preferences, AppOption, CandidateStyle, StyleIssue }
 
 export component SettingsWindow inherits Window {
     title: @tr("Quills · Settings");
     icon: @image-url("../../resources/icons/quills.svg");
-    preferred-width: 920px; preferred-height: 684px;
+    preferred-width: 840px; preferred-height: 600px;
     min-width: 680px; min-height: 480px;
     no-frame: true;
     resize-border-width: self.maximized ? 0px : 6px;
@@ -34,7 +36,55 @@ export component SettingsWindow inherits Window {
     private property <[length]> offsets: [0px, 0px, 0px, 0px, 0px, 0px, 0px];
     private property <bool> fuzzy-open;
     private property <bool> shortcuts-open;
+    private property <bool> report;
+    private property <bool> licenses;
+    in-out property <bool> search-open;
+    private property <string> query;
+    private property <int> current;
+    private property <[SearchHit]> results: root.search-open
+        ? State.find-settings(root.query, State.en, State.scheme == 0) : [];
     private property <int> current-page: State.page;
+
+    public function open-search() {
+        if State.browsing { return; }
+        State.target = "";
+        root.current = 0;
+        root.query = "";
+        root.search-open = true;
+    }
+
+    public function change-result(delta: int) {
+        if root.results.length > 0 {
+            root.current = mod(root.current + delta + root.results.length, root.results.length);
+        }
+    }
+
+    public function reveal-setting(top: length) {
+        scroller.content-y = clamp(scroller.content-y - top + scroller.y + 15px,
+            min(0px, scroller.height - scroller.content-height), 0px);
+    }
+
+    function locate(page: int, target: string) {
+        root.search-open = false;
+        root.select-page(page);
+        if target == "shortcuts" || target == "quick" { root.shortcuts-open = true; }
+        if target == "fuzzy" { root.fuzzy-open = true; }
+        if page == 3 {
+            Dictionary.select(target == "words" ? 0 : target == "phrases" ? 1 : target == "extensions" ? 2 : 3);
+            scroller.content-y = 0px;
+        }
+        if target == "diagnostics" {
+            root.report = true;
+            State.action("doctor");
+        }
+        if target == "credits" { root.licenses = true; }
+        State.target = target;
+        highlight.restart();
+    }
+    highlight := Timer {
+        running: false; interval: 2300ms;
+        triggered => { self.stop(); State.target = ""; }
+    }
 
     // The outgoing page's height is still in effect during select-page().
     changed current-page => {
@@ -44,6 +94,9 @@ export component SettingsWindow inherits Window {
     function select-page(index: int) {
         if State.page == index { return; }
         root.offsets[State.page] = scroller.content-y;
+        State.target = "";
+        root.report = false;
+        root.licenses = false;
         State.notice = "";
         State.page = index;
     }
@@ -90,7 +143,10 @@ export component SettingsWindow inherits Window {
                     font-size: 20px; font-weight: 600; vertical-alignment: center;
                 }
             }
-            if State.page == 0: GeneralPage { compact: root.compact; }
+            if State.page == 0: GeneralPage {
+                compact: root.compact;
+                viewport-height: scroller.height;
+            }
             if State.page == 1: InputPage {
                 candidates-label: root.labels[2];
                 apps-label: root.labels[4];
@@ -104,12 +160,25 @@ export component SettingsWindow inherits Window {
             }
             if State.page == 4: AppsPage {}
             if State.page == 5: PrivacyPage {}
-            if State.page == 6: AboutPage {}
+            if State.page == 6: AboutPage {
+                report <=> root.report;
+                licenses <=> root.licenses;
+            }
         }
     }
     footer := Footer {
         compact: root.compact;
+        diagnostics-open: root.report;
         x: root.gutter; y: root.height - self.height;
         width: root.width - self.x * 2;
+        diagnostics => { root.locate(6, "diagnostics"); }
+    }
+    if root.search-open: SettingsSearch {
+        sections: root.labels;
+        results: root.results;
+        query <=> root.query;
+        current <=> root.current;
+        cancel => { root.search-open = false; }
+        select(hit) => { root.locate(hit.page, hit.target); }
     }
 }

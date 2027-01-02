@@ -71,6 +71,7 @@ tokio = { version = "1.55.1", default-features = false, features = ["rt-multi-th
 toml = { version = "1.2.3", default-features = false, features = ["serde", "parse", "display"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
+unicode-segmentation = { version = "1.14.0", default-features = false }
 uuid = { version = "1.30.0", default-features = false, features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]

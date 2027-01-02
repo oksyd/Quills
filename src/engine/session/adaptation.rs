@@ -149,12 +149,49 @@ impl Session {
         if text.chars().count() > 4 {
             return None;
         }
+        self.new_word(&text, &reading)
+            .then(|| joined_key(&word_key(&text, &reading)))
+    }
+
+    // A deliberate save can include a longer name or a function word.
+    // Use the dictionary readings of the selected parts, never the raw
+    // keystrokes (which may be initials, a typo or double Pinyin).
+    pub(super) fn combined_word(&self, target: usize) -> Option<(String, String)> {
+        let last = self.candidates.get(target)?;
+        if self.locked.is_empty()
+            || last.end != self.input.len()
+            || self.revision.is_some()
+            || self.conversion != Conversion::Pinyin
+        {
+            return None;
+        }
+        let mut text = String::new();
+        let mut reading = String::new();
+        for part in self.locked.iter().map(|p| &p.choice).chain([last]) {
+            let key = part.preference_key()?;
+            let (word, py) = key.split_once('\t')?;
+            if !part.text.chars().all(is_han) || !part.has_character_readings() {
+                return None;
+            }
+            text.push_str(word);
+            if !reading.is_empty() {
+                reading.push(' ');
+            }
+            reading.push_str(py);
+        }
+        (text.chars().count() <= 16 && reading.len() <= 128 && self.new_word(&text, &reading))
+            .then_some((text, reading))
+    }
+
+    fn new_word(&self, text: &str, reading: &str) -> bool {
+        let Some(res) = &self.snapshot.resources else {
+            return false;
+        };
         let code = reading
             .split(' ')
             .map(|s| double(s, self.config()))
             .collect::<String>();
-        let res = self.snapshot.resources.as_ref()?;
-        let known = [&res.base, &self.snapshot.personal.words]
+        ![&res.base, &self.snapshot.personal.words]
             .into_iter()
             .chain(res.domains.iter().map(|(_, dict)| dict))
             .any(|dict| {
@@ -164,7 +201,6 @@ impl Session {
                         e.text == text && e.py == reading
                     })
                 })
-            });
-        (!known).then(|| joined_key(&word_key(&text, &reading)))
+            })
     }
 }

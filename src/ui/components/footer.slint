@@ -3,11 +3,17 @@ import { State, Line, Action, InputGroup } from "common.slint";
 import { Dictionary } from "entries.slint";
 
 export component Footer inherits Rectangle {
+    callback diagnostics();
     in property <bool> compact;
+    in property <bool> diagnostics-open;
     private property <bool> error: State.save-failed;
     private property <bool> resettable: State.page != 1 && State.page != 6 && (State.page != 3 || Dictionary.tab == 2);
     private property <bool> reset: State.confirm == "reset";
     private property <bool> discard: State.confirm == "discard-drafts";
+    private property <string> health: State.health != "" ? State.health :
+        State.page == 0 && State.practice-limited ? @tr("Personal data is unavailable in practice.") : "";
+    private property <bool> warning: !root.diagnostics-open && root.health != "" && State.notice == ""
+        && !root.error && !root.reset && !root.discard && !State.saving;
     private property <string> input-question:
         State.reset-group == InputGroup.basics ? @tr("Reset basic input and remove custom key mappings?") :
         State.reset-group == InputGroup.candidates ? @tr("Reset candidate count, layout and extra paging keys?") :
@@ -23,10 +29,10 @@ export component Footer inherits Rectangle {
         @tr("Reset settings on this page?");
 
     // Keep the layout still during normal, asynchronous saves.
-    height: error ? 72px : reset || discard ? 56px :
+    height: error ? 72px : reset || discard || warning ? 56px :
         resettable || State.notice != "" ? (compact ? 42px : 48px) : 0px;
     visible: self.height > 0px;
-    if root.error || root.reset || root.discard || State.notice != "": Line { y: 0px; }
+    if root.error || root.reset || root.discard || root.warning || State.notice != "": Line { y: 0px; }
     HorizontalLayout {
         cross-axis-alignment: center; spacing: 12px;
         padding-left: 12px; padding-right: 12px;
@@ -46,11 +52,16 @@ export component Footer inherits Rectangle {
         }
         Text {
             text: root.error ? State.save-error : root.reset || root.discard ? root.question :
-                State.notice != "" ? State.notice : State.saving ? @tr("Saving…") : "";
+                State.notice != "" ? State.notice : State.saving ? @tr("Saving…") : root.health;
             horizontal-stretch: 1; min-width: 0px;
-            font-size: 13px; color: root.error ? (State.dark ? #ffbc9d : #a3391a) : State.muted;
+            font-size: 13px; color: root.error || root.warning ? (State.dark ? #ffbc9d : #a3391a) : State.muted;
+            accessible-live-region: polite;
             horizontal-alignment: root.reset || root.discard ? left : right;
             wrap: word-wrap; overflow: elide; vertical-alignment: center;
+        }
+        if root.warning: Button {
+            text: @tr("Diagnostics");
+            clicked => { root.diagnostics(); }
         }
         if !root.error && (root.reset || root.discard): Button {
             text: root.discard ? @tr("Keep editing") : @tr("Cancel");

@@ -13,6 +13,15 @@ pub struct Management(pub Service);
 
 #[zbus::interface(name = "org.quills.Management")]
 impl Management {
+    #[zbus(property)]
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn health(&self) -> (String, u64) {
+        self.0.health()
+    }
+
     async fn execute(&self, request: &str) -> zbus::fdo::Result<String> {
         let command = serde_json::from_str::<Request>(request)
             .map_err(|_| zbus::fdo::Error::InvalidArgs(tr!("Invalid management request").into()))?;
@@ -37,6 +46,29 @@ async fn running(bus: &Connection) -> Result<bool> {
         .await?
         .name_has_owner(NAME.try_into()?)
         .await?)
+}
+
+// Observing About must never start an engine just to check its version.
+pub async fn running_version() -> Option<String> {
+    let bus = Connection::session().await.ok()?;
+    if !running(&bus).await.ok()? {
+        return None;
+    }
+    let proxy = zbus::Proxy::new(&bus, NAME, PATH, NAME).await.ok()?;
+    let version: String = proxy.get_property("Version").await.ok()?;
+    semver::Version::parse(&version).ok().map(|v| v.to_string())
+}
+
+pub async fn health() -> Option<(String, u64)> {
+    let bus = Connection::session().await.ok()?;
+    if !running(&bus).await.ok()? {
+        return None;
+    }
+    let reply = bus
+        .call_method(Some(NAME), PATH, Some(NAME), "Health", &())
+        .await
+        .ok()?;
+    reply.body().deserialize().ok()
 }
 
 pub async fn remote(bus: &Connection, r: &Request) -> Result<Reply> {
@@ -100,8 +132,16 @@ pub async fn request(paths: &AppPaths, r: Request) -> Result<Reply> {
         }
         let (s, writer) = Service::start(paths.clone())
             .context(tr!("Cannot start local management without a session bus"))?;
-        let result = s.request(r).await;
+        let imported = matches!(
+            r,
+            Request::Import { apply: true, .. } | Request::ImportPhrases { apply: true, .. }
+        );
+        let mut result = s.request(r).await;
         s.stop(writer)?;
+        // A one-shot writer cannot accept a later undo request.
+        if imported && let Ok(reply) = &mut result {
+            reply.body.clear();
+        }
         result
     }
 }

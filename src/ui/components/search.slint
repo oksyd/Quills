@@ -1,0 +1,86 @@
+import { Button, LineEdit, ListView } from "std-widgets.slint";
+import { Action, Help, SearchHit, State } from "common.slint";
+
+export component SettingsSearch inherits Rectangle {
+    in property <[string]> sections;
+    in property <[SearchHit]> results;
+    in-out property <string> query;
+    in-out property <int> current;
+    changed current => {
+        if root.results.length > 0 {
+            let top = root.current * 40px;
+            results-list.content-y = clamp(results-list.content-y, -top, results-list.height - top - 40px);
+        }
+    }
+    callback select(SearchHit);
+    callback cancel();
+    init => { field.focus(); }
+
+    TouchArea { clicked => { root.cancel(); } }
+    background: #10172448;
+    border-radius: 16px;
+    panel := Rectangle {
+        y: 54px;
+        width: min(parent.width - 64px, 544px);
+        height: body.preferred-height;
+        background: State.surface;
+        border-color: State.line;
+        border-width: 1px;
+        border-radius: 14px;
+        drop-shadow-blur: 28px; drop-shadow-offset-y: 8px; drop-shadow-color: #10172420;
+        TouchArea {}
+        body := VerticalLayout {
+            padding: 14px; spacing: 8px;
+            HorizontalLayout {
+                spacing: 10px; cross-axis-alignment: center;
+                field := LineEdit {
+                    placeholder-text: @tr("Find a setting");
+                    accessible-label: self.placeholder-text;
+                    text <=> root.query;
+                    edited => { root.current = 0; results-list.content-y = 0px; }
+                    accepted => {
+                        if root.results.length > 0 { root.select(root.results[root.current]); }
+                    }
+                }
+                Button { text: @tr("Cancel"); clicked => { root.cancel(); } }
+            }
+            if root.results.length == 0: Help {
+                height: 48px; horizontal-alignment: center;
+                text: @tr("No matching settings");
+                accessible-live-region: polite;
+            }
+            results-list := ListView {
+                height: min(6, root.results.length) * 40px;
+                horizontal-scrollbar-policy: always-off;
+                changed content-y => {
+                    // Keep Enter and arrow navigation on a visible result.
+                    if root.results.length > 6 {
+                        let top = clamp(-self.content-y / 40px, 0, root.results.length - 6);
+                        root.current = clamp(root.current, ceil(top), floor(top) + 5);
+                    }
+                }
+                for hit[i] in root.results: Action {
+                    height: 40px;
+                    label: hit.title + " · " + root.sections[hit.page];
+                    background: self.hovered ? State.line : i == root.current ? State.soft : transparent;
+                    activate => { root.select(hit); }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: hit.title; color: State.ink; font-size: 15px;
+                            font-weight: i == root.current ? 600 : 400;
+                            horizontal-stretch: 1; accessible-role: none;
+                        }
+                        Help { text: root.sections[hit.page]; accessible-role: none; }
+                    }
+                }
+            }
+            if root.results.length > 0: HorizontalLayout {
+                padding-left: 10px; padding-right: 12px;
+                Help { text: @tr("↑ ↓ to choose · Enter to open · Esc to close"); horizontal-stretch: 1; }
+                Help { text: (root.current + 1) + " / " + root.results.length; }
+            }
+        }
+    }
+}

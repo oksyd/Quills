@@ -2,11 +2,13 @@
 //! only receive immutable snapshots, never a connection.
 pub mod backup;
 pub mod database;
+mod exchange;
+pub(crate) use exchange::ImportPreview;
 mod migration;
 pub mod replicas;
 
 use crate::{
-    config::Config,
+    config::{Config, Mode},
     engine::{learning::Preference, pinyin},
 };
 use anyhow::{Result, ensure};
@@ -129,6 +131,7 @@ pub enum Scope {
 pub enum SearchSection {
     Words,
     Phrases,
+    Hidden,
 }
 
 impl SearchSection {
@@ -139,7 +142,16 @@ impl SearchSection {
 pub enum Request {
     Status,
     Settings,
+    RecentApps,
     Configure(Box<Config>),
+    SetAppMode {
+        app: String,
+        mode: Option<Mode>,
+    },
+    SavePreferences {
+        config: Box<Config>,
+        edited_apps: std::collections::BTreeSet<String>,
+    },
     List,
     Search {
         query: String,
@@ -150,12 +162,29 @@ pub enum Request {
     Delete {
         id: String,
     },
+    MovePhrase {
+        id: String,
+        neighbor: String,
+        up: bool,
+    },
+    UndoImport {
+        token: String,
+    },
     Import {
         file: PathBuf,
         apply: bool,
         overwrite: bool,
     },
+    ImportPhrases {
+        file: PathBuf,
+        apply: bool,
+        overwrite: bool,
+    },
     Export {
+        file: PathBuf,
+        overwrite: bool,
+    },
+    ExportPhrases {
         file: PathBuf,
         overwrite: bool,
     },
@@ -184,6 +213,50 @@ pub enum Request {
         id: String,
         remote: bool,
     },
+}
+
+impl Request {
+    pub fn import(file: PathBuf, apply: bool, overwrite: bool, phrases: bool) -> Self {
+        if phrases {
+            Self::ImportPhrases {
+                file,
+                apply,
+                overwrite,
+            }
+        } else {
+            Self::Import {
+                file,
+                apply,
+                overwrite,
+            }
+        }
+    }
+
+    pub fn export(file: PathBuf, overwrite: bool, phrases: bool) -> Self {
+        if phrases {
+            Self::ExportPhrases { file, overwrite }
+        } else {
+            Self::Export { file, overwrite }
+        }
+    }
+
+    pub(crate) fn changes_dictionaries(&self) -> bool {
+        matches!(
+            self,
+            Self::Save(_)
+                | Self::Delete { .. }
+                | Self::MovePhrase { .. }
+                | Self::UndoImport { .. }
+                | Self::Import { apply: true, .. }
+                | Self::ImportPhrases { apply: true, .. }
+                | Self::Restore { apply: true, .. }
+                | Self::Clear { .. }
+                | Self::SyncMerge(_)
+                | Self::Resolve { .. }
+                | Self::InstallDomain { .. }
+                | Self::RemoveDomain { .. }
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -224,6 +297,55 @@ mod tests {
     use std::{collections::HashMap, fs};
 
     #[test]
+    fn phrase_moves_preserve_ids_and_respect_ties_and_trigger_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Database::open(&paths::fixture(dir.path()))?;
+        let cfg = Config::default();
+        for (code, text, rank) in [
+            ("aa", "One", 7),
+            ("aa", "Two", 7),
+            ("aa", "Three", 9),
+            ("bb", "Four", 1),
+        ] {
+            db.execute(
+                Request::Save(Record::Phrase(Phrase {
+                    id: String::new(),
+                    code: code.into(),
+                    text: text.into(),
+                    rank,
+                })),
+                &cfg,
+            )?;
+        }
+        let rows = read_rows(&db.conn, "")?.phrases;
+        let id = |i: usize| format!("p:{}", rows[i].id);
+        let change = |i, j, up| Request::MovePhrase {
+            id: id(i),
+            neighbor: id(j),
+            up,
+        };
+        assert!(db.execute(change(0, 2, false), &cfg).is_err());
+        assert!(db.execute(change(2, 3, false), &cfg).is_err());
+        db.execute(change(1, 0, true), &cfg)?;
+        assert!(db.execute(change(1, 0, true), &cfg).is_err());
+        db.execute(change(0, 2, false), &cfg)?;
+        let sorted = read_rows(&db.conn, "")?.phrases;
+        assert_eq!(sorted[3], rows[3]);
+        for (i, source) in [1, 2, 0].into_iter().enumerate() {
+            assert_eq!(sorted[i].id, rows[source].id);
+        }
+        assert_eq!(
+            db.personal(&cfg)?.phrases["aa"],
+            [
+                rows[1].text.clone(),
+                rows[2].text.clone(),
+                rows[0].text.clone()
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn settings_search_limits_only_the_selected_section() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Database::open(&paths::fixture(dir.path()))?;
@@ -239,7 +361,15 @@ mod tests {
             )?;
             tx.execute(
                 "INSERT INTO candidate_prefs VALUES ('full', 'zi'||?1, ?2, ?3)",
-                rusqlite::params![n, "字\tzi", serde_json::to_string(&Preference::Demote)?],
+                rusqlite::params![
+                    n,
+                    "字\tzi",
+                    serde_json::to_string(&if n == 104 {
+                        Preference::Hide
+                    } else {
+                        Preference::Demote
+                    })?
+                ],
             )?;
         }
         tx.commit()?;
@@ -259,6 +389,15 @@ mod tests {
             };
             db.execute(request, &config)?.data()
         };
+        let hidden = search(SearchSection::Hidden, "")?;
+        assert!(hidden.words.is_empty() && hidden.phrases.is_empty());
+        assert_eq!(hidden.preferences.len(), 1);
+        assert_eq!(hidden.preferences[0].input, "zi104");
+        assert!(
+            search(SearchSection::Hidden, "zi100")?
+                .preferences
+                .is_empty()
+        );
         let words = search(SearchSection::Words, "")?;
         assert_eq!((words.words.len(), words.preferences.len()), (50, 51));
         assert!(words.phrases.is_empty());

@@ -36,11 +36,13 @@ Choose full or double Pinyin. Mix initials and English terms in the same line. Q
    ```
 
 2. In **Settings → Keyboard → Add Input Source**, search for `Quills`. Open the matching group, add **Chinese (Quills)** and select it from the top bar.
-3. Type `nihao` and press **Space** to enter 你好. Run `quills settings` to practise typing, change shortcuts or manage dictionaries.
+3. Type `nihao` and press **Space** to enter 你好. Open `quills settings` and press **Ctrl+F** to find a setting in English or Chinese. Practice uses your dictionaries without learning.
 
 ## Typing
 
 Tap **Shift** or use the top bar to switch between Chinese (**翎**) and English (**英**). Switching to English keeps your selected words and inserts the remaining letters exactly as typed.
+
+**Caps Lock** temporarily passes keys through to the application. Quills also passes keys through in fields marked for email addresses, URLs, numbers, phone numbers, dates or times.
 
 In full Pinyin, use `v` for ü and an apostrophe to separate syllables. Spaces between recognized syllables are visual guides only.
 
@@ -54,27 +56,27 @@ In full Pinyin, use `v` for ü and an apostrophe to separate syllables. Spaces b
 | Page Up or `-` | Previous candidate page |
 | Page Down or `=` | Next candidate page |
 | Shift+F10 or Menu | Open actions for the highlighted candidate |
-| Shift+Esc | Undo the last ranking change before editing the spelling |
+| Shift+Esc | Undo a pending ranking change, otherwise undo the last partial selection |
 | Shift+Enter | Toggle plain text for the current input |
 | Enter / Esc | Insert all original keystrokes and stay in Chinese mode, or cancel |
 
-When editing a sentence, use **← / →** to move between words and **↑ / ↓** to preview alternatives. **Space** inserts the whole sentence. **Esc** returns to the original candidates.
+**Edit a sentence.** Use **← / →** to move between words and **↑ / ↓** to preview alternatives. Press **Shift+←** again to edit one character, or **Shift+Backspace** to retype a word. After retyping, **Shift+← / →** keeps the replacement and moves to another word. **Space** inserts the sentence. **Esc** backs out.
 
-The candidate menu lets you pin, demote, hide or forget a word, or insert its first or last character. You can undo ranking changes and restore forgotten compounds.
+**Choose candidates.** Under **Input → Candidates**, choose an extra paging pair `- =`, `[ ]` or `, .`. In **Input → Shortcuts**, change the primary keys or turn on **Quick selection**. Use `;` for the second candidate and two apostrophes for the third. One apostrophe separates syllables. Microsoft and custom double Pinyin keep `;` for typing.
 
-With learning on, Quills can learn a new word of two to four Chinese characters when you select its parts and confirm it twice in the same field. The word stays in local history. Contextual preferences expire when the field loses focus.
+**Mix code and Chinese.** Versions, paths and addresses stay editable. For ambiguous input like `abc123` or `a=2`, press **Shift+Enter** before the first digit or equals sign. **Enter** inserts the original text. **Space** also adds a trailing space in plain text mode.
 
-Digits in versions such as `Ubuntu26.04` stay in the text. To type `user1`, enter `user`, press **Shift+Enter**, then type `1`. **Enter** inserts the text and resumes Pinyin. **Space** also adds a trailing space.
+## Personal dictionaries
 
-With Chinese punctuation, `"` alternates between `“` and `”`, and `^` inserts `……`. Outside a composition, `'` alternates between `‘` and `’`, and `_` inserts `——`.
-
-In **Input → Candidates**, choose `-` and `=`, `[` and `]`, or `,` and `.` as extra paging keys. **Off** keeps your primary shortcuts. Change those in **Input → Shortcuts**. On the first page, `-` still works in names like `git-branch`.
+- To save a word, select its first part, highlight the last part and choose **Add** from **Shift+F10**. Quills supplies the reading. The same menu offers ranking, preview and character actions. Restore hidden candidates in **Dictionaries → My words → Hidden only**.
+- With learning on, confirming the same combination of two to four characters twice in one field adds it to local history. When IBus identifies the app, its menu lets you pause learning for that app until Quills restarts. The settings picker keeps up to four recent app IDs in memory.
+- In **Dictionaries → Phrases**, use the arrows to reorder phrases with the same trigger. **Import & export** accepts Quills TSV, phrase JSON Lines and Rime dictionaries, exports, user snapshots and phrase tables. Preview before applying. **Undo import** reverts the last batch in this session and keeps later edits.
 
 ## GNOME Shell
 
-In horizontal mode, long candidate lists switch to a vertical layout across all pages. An ellipsis in a long preview hides part of the text until you move the caret or insert the full text. The desktop controls popup placement.
+Long candidate lists switch to a vertical layout across all pages. For a long or multiline candidate, open **Shift+F10 → Preview full text** and browse with **← / →**. The desktop controls popup placement.
 
-On GNOME Shell 50, turn on **Input → Candidates → Quills candidate style** for a silver highlight and compact spacing. If GNOME hasn't detected the extension bundled with the DEB, sign out and back in. High contrast keeps the system style.
+On GNOME Shell 50, turn on **Input → Candidates → Quills candidate style** for a silver highlight, compact spacing, page numbers and a brief indicator when switching languages. If GNOME hasn't detected the extension bundled with the DEB, sign out and back in. High contrast keeps the system style.
 
 ## Updates
 

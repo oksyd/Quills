@@ -1,6 +1,6 @@
 //! Single-flight configuration writes. Editing during a save is allowed, but
 //! the next write always starts from the latest complete editor state.
-use super::{Dictionary, State, Ui, read};
+use super::{Dictionary, Preferences, State, Ui, read};
 use crate::storage::Request;
 use anyhow::{Result, bail};
 use slint::ComponentHandle;
@@ -55,6 +55,9 @@ impl Ui {
                     return Ok(());
                 }
                 self.saved.replace(sent);
+                if !s.get_health().is_empty() || s.get_practice_limited() {
+                    self.check_source();
+                }
             }
             _ => {}
         }
@@ -69,7 +72,6 @@ impl Ui {
                     s.set_notice("".into());
                 }
                 s.set_save_failed(false);
-                self.draft.replace(cfg.clone());
                 cfg
             }
             Err(error) => {
@@ -85,6 +87,20 @@ impl Ui {
                 protected
             }
         };
+        // Clear local previews immediately, even if another save is in flight.
+        let previous = self.draft.replace(cfg.clone());
+        if cfg.privacy != previous.privacy || (!cfg.enabled && previous.enabled) {
+            self.clear_practice(s);
+        }
+        if (cfg.privacy || !cfg.learning)
+            && previous.learning
+            && !previous.privacy
+            && let Some(window) = self.window.upgrade()
+        {
+            let prefs = window.global::<Preferences>();
+            prefs.set_applications(Default::default());
+            prefs.set_matches(Default::default());
+        }
         if self.pending.borrow().is_some() {
             return Ok(());
         }
@@ -101,18 +117,25 @@ impl Ui {
             cfg = last.clone();
             cfg.privacy = true;
         }
-        if cfg.privacy != last.privacy || !cfg.enabled {
-            self.practice.replace(None);
-            s.set_composed("".into());
-            s.set_preedit_prefix("".into());
-            s.set_choices(Default::default());
-        }
-        if cfg.mode != last.mode || self.practice.borrow().is_none() {
+        if cfg.mode != last.mode {
             s.set_practice_english(s.get_english());
         }
         s.set_saving(true);
         self.pending.replace(Some(cfg.clone()));
-        self.send(Request::Configure(Box::new(cfg)), "save");
+        let edited_apps = last
+            .apps
+            .keys()
+            .chain(cfg.apps.keys())
+            .filter(|app| last.apps.get(*app) != cfg.apps.get(*app))
+            .cloned()
+            .collect();
+        self.send(
+            Request::SavePreferences {
+                config: Box::new(cfg),
+                edited_apps,
+            },
+            "save",
+        );
         Ok(())
     }
 
@@ -123,9 +146,11 @@ impl Ui {
         let (title, name) = match kind {
             "diagnostic" => (tr!("Export diagnostics"), "quills-report.txt"),
             "backup" => (tr!("Back up to"), "quills-backup"),
+            "export" if s.get_transfer_phrases() => (tr!("Export phrases"), "quills-phrases.jsonl"),
             "export" => (tr!("Export words"), "quills-words.tsv"),
             "restore" => (tr!("Open backup"), ""),
             "install" => (tr!("Choose dictionary"), ""),
+            "import" if s.get_transfer_phrases() => (tr!("Import phrases"), ""),
             "import" => (tr!("Import words"), ""),
             _ => bail!(tr!("Unknown file operation")),
         };

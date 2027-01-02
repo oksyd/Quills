@@ -24,10 +24,6 @@ msgid "Check for updates"
 msgstr "检查更新"
 
 msgctxt "AboutPage"
-msgid "Update installed. Sign out and back in to use it."
-msgstr "更新已安装，注销后重新登录即可使用新版本。"
-
-msgctxt "AboutPage"
 msgid "Choose file"
 msgstr "选择文件"
 
@@ -70,6 +66,22 @@ msgstr "HTTP 代理"
 msgctxt "AboutPage"
 msgid "For update checks and downloads only."
 msgstr "仅用于检查和下载更新。"
+
+msgctxt "AboutPage"
+msgid "Quills {} is still running. Sign out and back in to use {}."
+msgstr "输入法仍在运行 {} 版。注销并重新登录后即可使用 {} 版。"
+
+msgctxt "AboutPage"
+msgid "Sign out and back in to use the new version."
+msgstr "请注销并重新登录以使用新版本。"
+
+msgctxt "AboutPage"
+msgid "Update active."
+msgstr "新版本已生效。"
+
+msgctxt "AboutPage"
+msgid "Update installed."
+msgstr "更新已安装。"
 
 msgctxt "AboutPage"
 msgid "Use environment settings"
@@ -144,6 +156,14 @@ msgid "Pass through"
 msgstr "完全透传"
 
 msgctxt "AppsPage"
+msgid "Recent · {}"
+msgstr "最近使用 · {}"
+
+msgctxt "AppsPage"
+msgid "Recent"
+msgstr "最近使用"
+
+msgctxt "AppsPage"
 msgid "Remember mode per application"
 msgstr "按应用记忆中英文状态"
 
@@ -152,8 +172,8 @@ msgid "Rules take priority over remembered mode, coding defaults and global defa
 msgstr "敏感输入框始终受保护。初始状态依次采用应用规则、上次记忆、编程预设和全局默认。"
 
 msgctxt "AppsPage"
-msgid "Search installed applications"
-msgstr "搜索已安装的应用"
+msgid "Search applications"
+msgstr "搜索应用"
 
 msgctxt "AppsPage"
 msgid "Searching…"
@@ -252,6 +272,10 @@ msgid "Page Up and Page Down still work."
 msgstr "仍可用 Page Up 和 Page Down 翻页。"
 
 msgctxt "CandidateSettings"
+msgid "Silver highlights, page numbers and brief mode indicators."
+msgstr "使用银色高亮，显示页码，切换中英文时短暂提示。"
+
+msgctxt "CandidateSettings"
 msgid "“{}” already pages in the opposite direction. Check Shortcuts."
 msgstr "「{}」已用于反向翻页，请检查「快捷键」。"
 
@@ -274,10 +298,6 @@ msgstr "扩展与当前 GNOME 版本不兼容。"
 msgctxt "CandidateSettings"
 msgid "Turn on extensions in the GNOME Extensions app first."
 msgstr "请先在 GNOME「扩展」中打开总开关。"
-
-msgctxt "CandidateSettings"
-msgid "Use a silver highlight and compact spacing in GNOME."
-msgstr "在 GNOME 中使用银色高亮和紧凑间距。"
 
 msgctxt "CandidateSettings"
 msgid "Vertical"
@@ -504,6 +524,10 @@ msgid "Add names and terms to your Pinyin suggestions."
 msgstr "添加常用的人名和术语，输入拼音时就能选到。"
 
 msgctxt "EntryList"
+msgid "Candidates you hide while typing will appear here."
+msgstr "输入时隐藏的候选词会列在这里。"
+
+msgctxt "EntryList"
 msgid "Find a phrase or trigger"
 msgstr "搜索快捷短语或触发码"
 
@@ -512,12 +536,28 @@ msgid "Find a word or reading"
 msgstr "搜索词语或拼音"
 
 msgctxt "EntryList"
+msgid "Hidden only"
+msgstr "只看已隐藏"
+
+msgctxt "EntryList"
+msgid "Move {} down"
+msgstr "下移 {}"
+
+msgctxt "EntryList"
+msgid "Move {} up"
+msgstr "上移 {}"
+
+msgctxt "EntryList"
 msgid "New phrase"
 msgstr "添加快捷短语"
 
 msgctxt "EntryList"
 msgid "New word"
 msgstr "添加词语"
+
+msgctxt "EntryList"
+msgid "No hidden candidates"
+msgstr "没有已隐藏的候选词"
 
 msgctxt "EntryList"
 msgid "No matches"
@@ -530,6 +570,14 @@ msgstr "还没有快捷短语"
 msgctxt "EntryList"
 msgid "No words yet"
 msgstr "还没有个人词语"
+
+msgctxt "EntryList"
+msgid "Restore {}"
+msgstr "恢复 {}"
+
+msgctxt "EntryList"
+msgid "Restore"
+msgstr "恢复"
 
 msgctxt "EntryList"
 msgid "Retry"
@@ -625,8 +673,16 @@ msgid_plural "{n} entries"
 msgstr[0] "{n} 条词语"
 
 msgctxt "Footer"
+msgid "Diagnostics"
+msgstr "诊断"
+
+msgctxt "Footer"
 msgid "Discard unsaved"
 msgstr "放弃未保存的更改"
+
+msgctxt "Footer"
+msgid "Personal data is unavailable in practice."
+msgstr "练习暂时无法使用个人数据。"
 
 msgctxt "Footer"
 msgid "Reset page"
@@ -759,6 +815,18 @@ msgstr "最小化"
 msgctxt "Header"
 msgid "Restore"
 msgstr "还原"
+
+msgctxt "InputPage"
+msgid "Press the apostrophe twice for the third candidate. The semicolon stays available for double Pinyin."
+msgstr "连按两次单引号选第三项。分号保留给双拼。"
+
+msgctxt "InputPage"
+msgid "Quick selection"
+msgstr "快捷选词"
+
+msgctxt "InputPage"
+msgid "Semicolon selects the second candidate. Press the apostrophe twice for the third, or once to separate syllables."
+msgstr "分号选第二项，连按两次单引号选第三项。单按单引号仍可分隔音节。"
 
 msgctxt "InputPage"
 msgid "Set input mode and learning for each app"
@@ -990,6 +1058,10 @@ msgid "Ranking"
 msgstr "候选偏好"
 
 msgctxt "MyEntries"
+msgid "Readings"
+msgstr "可选读音"
+
+msgctxt "MyEntries"
 msgid "Reset"
 msgstr "恢复默认"
 
@@ -1048,6 +1120,10 @@ msgstr "输入练习"
 msgctxt "Practice"
 msgid "Press {} to switch to Chinese."
 msgstr "按 {} 切换到中文。"
+
+msgctxt "Practice"
+msgid "Select Quills in the top bar to use it in other apps."
+msgstr "已添加银翎，在顶栏选中后即可在其他应用输入。"
 
 msgctxt "Practice"
 msgid "Set Chinese as the default below."
@@ -1176,6 +1252,22 @@ msgstr "保存规则"
 msgctxt "Segments"
 msgid "System"
 msgstr "跟随系统"
+
+msgctxt "SettingsSearch"
+msgid "Cancel"
+msgstr "取消"
+
+msgctxt "SettingsSearch"
+msgid "Find a setting"
+msgstr "搜索设置"
+
+msgctxt "SettingsSearch"
+msgid "No matching settings"
+msgstr "没有找到相关设置"
+
+msgctxt "SettingsSearch"
+msgid "↑ ↓ to choose · Enter to open · Esc to close"
+msgstr "↑ ↓ 选择 · 回车打开 · Esc 关闭"
 
 msgctxt "SettingsWindow"
 msgid "About"
@@ -1430,6 +1522,14 @@ msgid "Use remote"
 msgstr "采用远端"
 
 msgctxt "Transfer"
+msgid "Choose a Quills JSON Lines file or a Rime custom phrase table."
+msgstr "选择银翎 JSON Lines 文件或 Rime 自定义短语表。"
+
+msgctxt "Transfer"
+msgid "Choose a Quills TSV or a Rime Pinyin dictionary, export or userdb.txt snapshot."
+msgstr "支持银翎 TSV，以及 Rime 拼音词典、导出词表和 userdb.txt 快照。"
+
+msgctxt "Transfer"
 msgid "Choose file…"
 msgstr "选择文件"
 
@@ -1442,8 +1542,16 @@ msgid "Create a plain text TSV with personal words only. Choose a new filename."
 msgstr "仅导出个人词语。请使用新文件名，导出的 TSV 以明文保存。"
 
 msgctxt "Transfer"
+msgid "Entry type"
+msgstr "条目类型"
+
+msgctxt "Transfer"
+msgid "Export phrases"
+msgstr "导出短语"
+
+msgctxt "Transfer"
 msgid "Export"
-msgstr "导出词语"
+msgstr "导出"
 
 msgctxt "Transfer"
 msgid "Export words"
@@ -1451,7 +1559,11 @@ msgstr "导出词语"
 
 msgctxt "Transfer"
 msgid "Import"
-msgstr "导入词语"
+msgstr "导入"
+
+msgctxt "Transfer"
+msgid "JSON Lines preserves triggers, line breaks and order."
+msgstr "JSON Lines 可保留触发码、换行和顺序。"
 
 msgctxt "Transfer"
 msgid "New file"
@@ -1466,6 +1578,14 @@ msgid "Personal word list"
 msgstr "待导入的个人词库"
 
 msgctxt "Transfer"
+msgid "Phrase list"
+msgstr "短语列表"
+
+msgctxt "Transfer"
+msgid "Phrases"
+msgstr "短语"
+
+msgctxt "Transfer"
 msgid "Preview"
 msgstr "预览导入"
 
@@ -1474,5 +1594,17 @@ msgid "Save as…"
 msgstr "选择保存位置"
 
 msgctxt "Transfer"
-msgid "Use UTF-8 TSV with word, reading, weight and note. Preview changes before importing."
-msgstr "支持 UTF-8 编码的 TSV，按词语、拼音、权重、备注分列。先预览，再确认导入。"
+msgid "Undo import"
+msgstr "撤销导入"
+
+msgctxt "Transfer"
+msgid "Undo the last import in this session. Later edits are kept."
+msgstr "可撤销本次会话的最后一次导入，保留之后的修改。"
+
+msgctxt "Transfer"
+msgid "Update conflicting phrase order"
+msgstr "冲突时更新短语顺序"
+
+msgctxt "Transfer"
+msgid "Words"
+msgstr "词语"

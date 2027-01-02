@@ -2,7 +2,7 @@
 //! A bounded channel carries learning deltas and management transactions.
 mod diagnostics;
 use crate::{
-    config::{Config, Mode},
+    config::{Config, Mode, valid_app_id},
     engine::{
         Resources, Snapshot,
         dictionary::Lexicon,
@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 use diagnostics::{Event, record};
 use parking_lot::RwLock;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::Path,
     sync::{
@@ -62,6 +62,24 @@ enum Warning {
 }
 
 impl Warning {
+    // Compact status is visible without opening diagnostics. Never expose
+    // raw filesystem errors, application IDs or configuration contents.
+    fn summary(&self) -> String {
+        match self {
+            Self::Configuration(_) => {
+                tr!("Could not load settings. Review the configuration.").into()
+            }
+            Self::Unavailable(_) => {
+                tr!("Personal dictionary unavailable. Check access and free space.").into()
+            }
+            Self::Damaged => {
+                tr!("Personal dictionary damaged. Writes paused. Check your backup.").into()
+            }
+            Self::Full => tr!("Learning paused. Check free space. Quills will retry.").into(),
+            _ => self.message(),
+        }
+    }
+
     fn message(&self) -> String {
         match self {
             Self::Configuration(message) => message.clone(),
@@ -84,6 +102,8 @@ struct Inner {
     tx: SyncSender<Work>,
     view: RwLock<Snapshot>,
     memory: RwLock<HashMap<String, Mode>>,
+    paused_apps: RwLock<HashSet<String>>,
+    recent_apps: RwLock<Vec<String>>,
     pub writable: AtomicBool,
     log_error: AtomicBool,
     warning: RwLock<Option<Warning>>,
@@ -118,7 +138,22 @@ impl Service {
                 }
             },
             Err(e) => {
-                warning = Some(Warning::Unavailable(e.to_string()));
+                let code = e
+                    .downcast_ref::<rusqlite::Error>()
+                    .and_then(rusqlite::Error::sqlite_error_code);
+                warning = Some(
+                    if matches!(
+                        code,
+                        Some(
+                            rusqlite::ErrorCode::DatabaseCorrupt
+                                | rusqlite::ErrorCode::NotADatabase
+                        )
+                    ) {
+                        Warning::Damaged
+                    } else {
+                        Warning::Unavailable(e.to_string())
+                    },
+                );
                 None
             }
         };
@@ -139,6 +174,8 @@ impl Service {
             tx,
             view: RwLock::new(snap),
             memory: RwLock::new(memory),
+            paused_apps: RwLock::default(),
+            recent_apps: RwLock::default(),
             writable: AtomicBool::new(db.is_some()),
             log_error: AtomicBool::new(false),
             ibus: AtomicBool::new(false),
@@ -189,6 +226,51 @@ impl Service {
     pub fn recalled(&self, id: &str) -> Option<Mode> {
         self.0.memory.read().get(id).copied()
     }
+
+    pub fn learning_paused(&self, app: Option<&str>) -> bool {
+        app.is_some_and(|id| self.0.paused_apps.read().contains(id))
+    }
+
+    // Shared across the application's input contexts, never serialized to
+    // settings, mode history, sync records or backups.
+    pub fn pause_learning(&self, id: &str, paused: bool) {
+        if !valid_app_id(id) {
+            return;
+        }
+        let mut apps = self.0.paused_apps.write();
+        let changed = if paused {
+            apps.insert(id.to_owned())
+        } else {
+            apps.remove(id)
+        };
+        drop(apps);
+        if changed {
+            if paused {
+                self.0.recent_apps.write().retain(|app| app != id);
+            }
+            self.0.changed.send_modify(|_| {});
+        }
+    }
+    // The picker needs the actual identifiers reported by IBus. Keep a
+    // short list in memory only, separate from persisted mode preferences.
+    pub fn note_app(&self, id: &str) {
+        let view = self.0.view.read();
+        let cfg = &view.config;
+        if cfg.privacy
+            || !cfg.learning
+            || self.learning_paused(Some(id))
+            || cfg.apps.get(id).is_some_and(|rule| rule.disable_learning)
+        {
+            return;
+        }
+        let mut recent = self.0.recent_apps.write();
+        if recent.first().is_some_and(|first| first == id) {
+            return;
+        }
+        recent.retain(|app| app != id);
+        recent.insert(0, id.to_owned());
+        recent.truncate(4);
+    }
     pub fn learn(&self, keys: Vec<String>, now: u64, epoch: u64) {
         if keys.is_empty() || !self.writable() {
             return;
@@ -238,13 +320,20 @@ impl Service {
         Ok(receiver)
     }
 
-    pub async fn request(&self, request: Request) -> Result<Reply> {
+    pub(crate) fn queue_request(
+        &self,
+        request: Request,
+    ) -> Result<oneshot::Receiver<Result<Reply>>> {
         let (sender, receiver) = oneshot::channel();
         self.0
             .tx
             .try_send(Work::Manage(Box::new(request), sender))
             .map_err(|_| anyhow::anyhow!(tr!("The writer is busy. Try again later")))?;
-        receiver
+        Ok(receiver)
+    }
+
+    pub async fn request(&self, request: Request) -> Result<Reply> {
+        self.queue_request(request)?
             .await
             .context(tr!("The writer thread has stopped"))?
     }
@@ -254,6 +343,20 @@ impl Service {
             .0
             .join()
             .map_err(|_| anyhow::anyhow!(tr!("The background thread stopped unexpectedly")))?
+    }
+
+    // This must stay available when the writer queue is full. Only a
+    // pending automatic retry calls for a follow-up after the next flush.
+    pub fn health(&self) -> (String, u64) {
+        let warning = self.0.warning.read();
+        let Some(warning) = warning.as_ref() else {
+            return Default::default();
+        };
+        let retry = match warning {
+            Warning::Full | Warning::Retry => FLUSH.as_secs() + 1,
+            _ => 0,
+        };
+        (warning.summary(), retry)
     }
 
     fn status(&self) -> String {
@@ -281,7 +384,7 @@ impl Service {
     }
 }
 
-fn load_resources(paths: &AppPaths, cfg: &Config) -> Result<Resources> {
+pub(crate) fn load_resources(paths: &AppPaths, cfg: &Config) -> Result<Resources> {
     let mut res = Resources::load(&paths.resource_dir, cfg)?;
     if let Ok(entries) = fs::read_dir(paths.data_dir.join("dictionaries")) {
         for entry in entries.flatten() {
@@ -374,8 +477,14 @@ fn worker(s: Service, paths: AppPaths, mut db: Option<Database>, rx: Receiver<Wo
                 }
             }
             Ok(Work::SaveModes) => {
-                if db.is_some() && save_modes(&s, &paths).is_err() {
-                    *s.0.warning.write() = Some(Warning::SaveFailed);
+                if db.is_some() {
+                    let failed = save_modes(&s, &paths).is_err();
+                    let mut warning = s.0.warning.write();
+                    if failed {
+                        *warning = Some(Warning::SaveFailed);
+                    } else if matches!(*warning, Some(Warning::SaveFailed | Warning::Busy)) {
+                        *warning = None;
+                    }
                 }
             }
             Ok(Work::Learn {
@@ -403,6 +512,7 @@ fn worker(s: Service, paths: AppPaths, mut db: Option<Database>, rx: Receiver<Wo
             }) => {
                 let _ = reply.send(save_candidate(
                     &s,
+                    &paths,
                     db.as_mut(),
                     &mut pending,
                     generation,
@@ -439,6 +549,7 @@ fn worker(s: Service, paths: AppPaths, mut db: Option<Database>, rx: Receiver<Wo
 
 fn save_candidate(
     service: &Service,
+    paths: &AppPaths,
     database: Option<&mut Database>,
     pending: &mut Pending,
     generation: u64,
@@ -455,6 +566,24 @@ fn save_candidate(
     let mut prefs = snap.personal.prefs.clone();
     let mut restored = None;
     let forgotten = match edit {
+        CandidateEdit::AddWord { text, py } => {
+            let word = crate::storage::Word {
+                // A concurrent edit must not be overwritten by a stale popup.
+                id: Uuid::new_v4().to_string(),
+                text,
+                py,
+                weight: 1000,
+                note: String::new(),
+            };
+            return manage(
+                service,
+                paths,
+                Some(db),
+                pending,
+                Request::Save(Record::Word(word)),
+            )
+            .map(|_| ());
+        }
         CandidateEdit::Rank(change) => {
             let scheme = change.scheme.name();
             let id = preference_key(scheme, &change.input, &change.key);
@@ -527,6 +656,7 @@ fn manage(
     let response = match r {
         Request::Status => return Reply::with(s.status(), s.0.ibus.load(Ordering::Relaxed)),
         Request::Settings => return Reply::with(s.status(), snap.config.as_ref()),
+        Request::RecentApps => return Reply::with("", &*s.0.recent_apps.read()),
         Request::List => {
             let res = snap
                 .resources
@@ -561,17 +691,43 @@ fn manage(
             }
             return Reply::with(desc, domains);
         }
+        Request::SetAppMode { app, mode } => {
+            ensure!(valid_app_id(&app), tr!("Invalid application ID in apps"));
+            ensure!(!snap.config.privacy, tr!("Private mode"));
+            let mut config = Box::new((*snap.config).clone());
+            let rule = config.apps.entry(app.clone()).or_default();
+            rule.mode = mode;
+            if mode.is_none() && !rule.disable_learning {
+                config.apps.remove(&app);
+            }
+            return manage(s, paths, database, pending, Request::Configure(config));
+        }
+        Request::SavePreferences {
+            mut config,
+            edited_apps,
+        } => {
+            // An open settings window can predate a rule set from the panel.
+            // Merge on the writer so an unrelated autosave cannot erase it.
+            let mut apps = snap.config.apps.clone();
+            for app in edited_apps {
+                if let Some(rule) = config.apps.get(&app) {
+                    apps.insert(app, rule.clone());
+                } else {
+                    apps.remove(&app);
+                }
+            }
+            config.apps = apps;
+            return crate::i18n::with_english(config.language == "en", || {
+                manage(s, paths, database, pending, Request::Configure(config))
+            });
+        }
         Request::Configure(cfg) => {
             ensure!(
                 database.is_some(),
                 tr!("Another session holds the write lock or personal data is unavailable")
             );
             cfg.validate()?;
-            if cfg.scheme != snap.config.scheme
-                || cfg.keymap != snap.config.keymap
-                || cfg.rerank != snap.config.rerank
-                || cfg.completion != snap.config.completion
-            {
+            if cfg.requires_resource_reload(&snap.config) {
                 snap.resources = Some(Arc::new(load_resources(paths, &cfg)?));
                 refresh_personal = true;
             }
@@ -670,16 +826,7 @@ fn manage(
                     scope: Scope::Learning | Scope::All
                 } | Request::Restore { apply: true, .. }
             );
-            let changed = matches!(
-                request,
-                Request::Save(_)
-                    | Request::Delete { .. }
-                    | Request::Import { apply: true, .. }
-                    | Request::Clear { .. }
-                    | Request::Restore { apply: true, .. }
-                    | Request::SyncMerge(_)
-                    | Request::Resolve { .. }
-            );
+            let changed = request.changes_dictionaries();
             let reply = database
                 .as_deref_mut()
                 .unwrap()
@@ -709,6 +856,17 @@ fn manage(
         let mut current = s.0.view.write();
         if !snap.config.remember {
             s.0.memory.write().clear();
+        }
+        if snap.config.privacy || !snap.config.learning || reset_stats {
+            s.0.recent_apps.write().clear();
+        } else if snap.config.apps != current.config.apps {
+            s.0.recent_apps.write().retain(|id| {
+                !snap
+                    .config
+                    .apps
+                    .get(id)
+                    .is_some_and(|rule| rule.disable_learning)
+            });
         }
         if !refresh_personal {
             snap.personal = current.personal.clone();
@@ -761,6 +919,82 @@ mod tests {
     };
 
     #[test]
+    fn health_summaries_never_expose_configuration_or_filesystem_details() {
+        for warning in [
+            Warning::Unavailable("sensitive".into()),
+            Warning::Configuration("sensitive".into()),
+        ] {
+            for english in [false, true] {
+                crate::i18n::with_english(english, || {
+                    let summary = warning.summary();
+                    assert!(!summary.is_empty() && !summary.contains("sensitive"));
+                });
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn damaged_database_keeps_input_available_and_reports_a_safe_status() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let paths = paths::fixture(tmp.path());
+        fs::create_dir_all(&paths.data_dir)?;
+        let damaged = [0x42u8; 4096];
+        fs::write(paths.database(), damaged)?;
+        let (service, writer) = Service::start(paths.clone())?;
+        let (message, retry) = service.health();
+        assert_eq!(retry, 0);
+        assert!(!message.is_empty() && !message.contains(tmp.path().to_str().unwrap()));
+        assert!(matches!(*service.0.warning.read(), Some(Warning::Damaged)));
+        assert!(!service.writable());
+        type_and_commit(&service);
+        for language in ["zh", "en"] {
+            let mut config = (*service.view().config).clone();
+            config.language = language.to_owned();
+            let error = service
+                .request(Request::SavePreferences {
+                    config: Box::new(config),
+                    edited_apps: Default::default(),
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string().is_ascii(), language == "en");
+        }
+        service.stop(writer)?;
+        assert_eq!(fs::read(paths.database())?, damaged);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn temporary_pause_is_shared_by_app_and_never_saved() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let paths = paths::fixture(tmp.path());
+        let (service, writer) = Service::start(paths.clone())?;
+        assert_eq!(service.health(), (String::new(), 0));
+        let mut changes = service.changes();
+        service.note_app("editor");
+        service.pause_learning("editor", true);
+        assert!(changes.has_changed()?);
+        changes.borrow_and_update();
+        service.pause_learning("editor", true);
+        service.pause_learning("invalid/id", true);
+        assert!(!changes.has_changed()?);
+        assert!(service.clone().learning_paused(Some("editor")));
+        assert!(!service.learning_paused(Some("other")));
+        service.note_app("editor");
+        assert!(
+            service
+                .request(Request::RecentApps)
+                .await?
+                .data::<Vec<String>>()?
+                .is_empty()
+        );
+        service.stop(writer)?;
+        let (service, writer) = Service::start(paths)?;
+        assert!(!service.learning_paused(Some("editor")));
+        service.stop(writer)
+    }
+
+    #[test]
     fn domain_names_stay_in_the_dictionary_directory() {
         assert!(valid_domain_name("编程词库_2026-beta"));
         assert!(valid_domain_name(&"a".repeat(64)));
@@ -778,6 +1012,107 @@ mod tests {
         ] {
             assert!(!valid_domain_name(invalid));
         }
+    }
+
+    #[tokio::test]
+    async fn app_mode_preserves_learning_and_survives_an_open_settings_window() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let paths = paths::fixture(tmp.path());
+        let (service, writer) = Service::start(paths.clone())?;
+        let app = "org.quills.Editor";
+        let mut cfg = Config::default();
+        cfg.apps.entry(app.into()).or_default().disable_learning = true;
+        service
+            .request(Request::Configure(Box::new(cfg.clone())))
+            .await?;
+        let change = |mode| Request::SetAppMode {
+            app: app.into(),
+            mode,
+        };
+        service.request(change(Some(Mode::English))).await?;
+        cfg.full_width = true;
+        service
+            .request(Request::SavePreferences {
+                config: Box::new(cfg),
+                edited_apps: Default::default(),
+            })
+            .await?;
+        let (config, _) = Config::load(&paths);
+        assert!(config.full_width && config.apps[app].disable_learning);
+        assert_eq!(config.apps[app].mode, Some(Mode::English));
+        service.request(change(None)).await?;
+        let config = service.view().config;
+        assert_eq!(config.apps[app].mode, None);
+        assert!(config.apps[app].disable_learning);
+        let other = |mode| Request::SetAppMode {
+            app: "other".into(),
+            mode,
+        };
+        service.request(other(Some(Mode::Chinese))).await?;
+        service.request(other(None)).await?;
+        assert!(!service.view().config.apps.contains_key("other"));
+        assert!(
+            service
+                .request(Request::SetAppMode {
+                    app: "bad/path".into(),
+                    mode: None
+                })
+                .await
+                .is_err()
+        );
+        service
+            .request(Request::Configure(Box::new(Config {
+                privacy: true,
+                ..Default::default()
+            })))
+            .await?;
+        assert!(service.request(change(Some(Mode::English))).await.is_err());
+        service.stop(writer)
+    }
+
+    #[tokio::test]
+    async fn recent_apps_are_bounded_and_respect_learning_controls() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let paths = paths::fixture(tmp.path());
+        let (service, writer) = Service::start(paths.clone())?;
+        async fn recent(service: &Service) -> Result<Vec<String>> {
+            service.request(Request::RecentApps).await?.data()
+        }
+        for app in ["one", "two", "three", "four", "five", "three", "three"] {
+            service.note_app(app);
+        }
+        assert_eq!(recent(&service).await?, ["three", "five", "four", "two"]);
+        let mut cfg = (*service.view().config).clone();
+        cfg.apps.entry("five".into()).or_default().disable_learning = true;
+        service
+            .request(Request::Configure(Box::new(cfg.clone())))
+            .await?;
+        service.note_app("five");
+        assert_eq!(recent(&service).await?, ["three", "four", "two"]);
+        cfg.privacy = true;
+        service
+            .request(Request::Configure(Box::new(cfg.clone())))
+            .await?;
+        service.note_app("private");
+        assert!(recent(&service).await?.is_empty());
+        cfg.privacy = false;
+        cfg.learning = false;
+        service.request(Request::Configure(Box::new(cfg))).await?;
+        service.note_app("disabled");
+        assert!(recent(&service).await?.is_empty());
+        service.request(Request::Configure(Box::default())).await?;
+        service.note_app("editor");
+        service
+            .request(Request::Clear {
+                scope: Scope::Learning,
+            })
+            .await?;
+        assert!(recent(&service).await?.is_empty());
+        service.note_app("temporary");
+        service.stop(writer)?;
+        let (restarted, writer) = Service::start(paths)?;
+        assert!(recent(&restarted).await?.is_empty());
+        restarted.stop(writer)
     }
 
     #[tokio::test]

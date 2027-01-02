@@ -1,6 +1,7 @@
 export struct ShortcutBinding { label: string, modified: bool }
 
 export global Keyboard {
+    in-out property <bool> recording;
     pure callback bindings(string) -> [ShortcutBinding];
     pure callback paging-conflict(string, int) -> string;
     callback assign(int, string, int) -> int;

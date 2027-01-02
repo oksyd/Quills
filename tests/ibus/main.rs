@@ -239,6 +239,144 @@ async fn exercise_compound() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires private IBus and D-Bus daemons"]
+async fn symbols_preserve_code_and_select_only_when_requested() -> Result<()> {
+    let rig = launch(false).await?;
+    let dir = rig.tmp.path();
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let key = |symbol| process(&rig.bus, &rig.ctx, symbol);
+    let mut commits = ctx.receive_signal("CommitText").await?;
+    for (keys, expected) in [
+        ("id123\r", "id123"),
+        ("flag=true\r", "flag=true"),
+        ("gengxinUbuntu26.04,", "更新Ubuntu26.04，"),
+        ("ranhouzhongqi ", "然后重启"),
+        ("pingguo\\xiangjiao ", "苹果、香蕉"),
+        ("ni;", "你；"),
+    ] {
+        for byte in keys.bytes() {
+            let symbol = if byte == b'\r' { 0xff0d } else { byte.into() };
+            assert!(key(symbol).await?, "{keys:?}");
+        }
+        let event = timeout(Duration::from_secs(2), commits.next())
+            .await?
+            .context("missing committed text")?;
+        let body = event.body();
+        let Variant::Structure(text) = body.deserialize::<Variant<'_>>()? else {
+            anyhow::bail!("missing IBus text")
+        };
+        assert_eq!(text.fields()[2], Variant::from(expected), "{keys:?}");
+    }
+    let settings = dir.join("quick.toml");
+    fs::write(&settings, "quick_select = true\nlearning = false\n")?;
+    ensure!(
+        isolated(BINARY, dir)
+            .arg("config")
+            .arg(settings)
+            .output()?
+            .status
+            .success()
+    );
+    for (keys, index) in [(";", 1), ("''", 2)] {
+        assert!(key(b'n'.into()).await?);
+        let mut updates = ctx.receive_signal("UpdateLookupTable").await?;
+        assert!(key(b'i'.into()).await?);
+        let choices = next_choices(&mut updates).await?;
+        let mut stream = zbus::MessageStream::from(&rig.bus);
+        for byte in keys.bytes() {
+            assert!(key(byte.into()).await?);
+        }
+        expect_commit(&rig.ctx, &mut stream, &choices[index]).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn save_a_word_directly_from_the_candidate_menu() -> Result<()> {
+    let rig = launch(true).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let key = |symbol| process(&rig.bus, &rig.ctx, symbol);
+    for &ch in b"xing'y" {
+        assert!(key(ch.into()).await?);
+    }
+    let mut updates = ctx.receive_signal("UpdateLookupTable").await?;
+    assert!(key(b'a'.into()).await?);
+    for part in ["星", "芽"] {
+        let choices = next_choices(&mut updates).await?;
+        let index = choices
+            .iter()
+            .position(|s| s == part)
+            .context("missing part")?;
+        for _ in 0..index / 5 {
+            assert!(key(b'='.into()).await?);
+            next_choices(&mut updates).await?;
+        }
+        if part == "星" {
+            assert!(key(b'1' as u32 + (index % 5) as u32).await?);
+            continue;
+        }
+        for _ in 0..index % 5 {
+            assert!(key(0xff54).await?);
+            next_choices(&mut updates).await?;
+        }
+        assert!(key(0xff67).await?);
+        let menu = next_choices(&mut updates).await?;
+        let add = menu
+            .iter()
+            .position(|s| s.contains("星芽") && s.contains("xing ya"))
+            .context("missing combined word")?;
+        assert!(key(b'1' as u32 + add as u32).await?);
+        assert_eq!(next_choices(&mut updates).await?, choices);
+        assert_eq!(next_choices(&mut updates).await?, choices);
+    }
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    assert!(key(32).await?);
+    expect_commit(&rig.ctx, &mut stream, "星芽").await?;
+    let db = rusqlite::Connection::open(rig.tmp.path().join("data/quills/user.db"))?;
+    let py: String = db.query_row("SELECT py FROM user_words WHERE text = '星芽'", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(py, "xing ya");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn learning_pause_follows_the_app_across_contexts_and_never_edits_config() -> Result<()> {
+    let mut rig = launch(true).await?;
+    let mut current = rig.ctx.clone();
+    for (app, pause) in [
+        ("gtk4:org.quills.Editor", Some(1u32)),
+        ("gtk4:org.quills.Reader", None),
+        ("gtk4:org.quills.Editor", None),
+        ("gtk4:org.quills.Editor", Some(0)),
+    ] {
+        rig.bus
+            .call_method(BUS, current.as_str(), CTX, "FocusOut", &())
+            .await?;
+        current = activate_context(&rig.bus, app).await?;
+        let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), current.as_str(), CTX.unwrap()).await?;
+        if let Some(state) = pause {
+            ctx.call::<_, _, ()>("PropertyActivate", &("pause_learning", state))
+                .await?;
+        }
+        let mut stream = zbus::MessageStream::from(&rig.bus);
+        for &ch in b"nihao " {
+            assert!(process(&rig.bus, &current, ch.into()).await?);
+        }
+        expect_commit(&current, &mut stream, "你好").await?;
+    }
+    terminate(&mut rig.service)?;
+    let root = rig.tmp.path();
+    assert!(!root.join("cfg/quills/config.toml").exists());
+    let db = rusqlite::Connection::open(root.join("data/quills/user.db"))?;
+    let count: i64 = db.query_row("SELECT sum(count) FROM word_stats", [], |r| r.get(0))?;
+    assert_eq!(count, 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
 async fn candidate_actions_in_the_native_lookup_table() -> Result<()> {
     timeout(Duration::from_secs(20), exercise_candidate_actions()).await?
 }
@@ -362,12 +500,82 @@ async fn exercise_candidate_actions() -> Result<()> {
         assert!(key((*ch).into()).await?);
     }
     let mut stream = zbus::MessageStream::from(&rig.bus);
+    // This receiver retains every preedit, hint and reply until each long
+    // sequence is complete. Leave enough space for all of them, including
+    // the final CommitText, so it never blocks the key dispatch itself.
+    stream.set_max_queued(256_usize.try_into()?);
     assert!(key(0xff0d).await?);
     expect_commit(&rig.ctx, &mut stream, "user1@example.org").await?;
     for ch in b"nihao1" {
         assert!(key((*ch).into()).await?);
     }
     expect_commit(&rig.ctx, &mut stream, "你好").await?;
+    for ch in b"wojiaotaguolai" {
+        assert!(key((*ch).into()).await?);
+    }
+    let handled: bool = ctx
+        .call("ProcessKeyEvent", &(0xff51u32, 0u32, 1u32))
+        .await?;
+    assert!(handled);
+    for code in [0xff51, 0xff54, b'b'.into(), b'a'.into(), 32] {
+        assert!(key(code).await?);
+    }
+    expect_commit(&rig.ctx, &mut stream, "我叫她过来吧").await?;
+    for ch in b"user1@example.org " {
+        assert!(key((*ch).into()).await?);
+    }
+    expect_commit(&rig.ctx, &mut stream, "user1@example.org ").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn multiline_phrase_preview_and_insertion_in_the_native_table() -> Result<()> {
+    let rig = launch(true).await?;
+    let dir = rig.tmp.path();
+    let phrase = format!("Hello,\n{}👩‍💻\nThanks!", "羽毛".repeat(20));
+    let file = dir.join("phrases.jsonl");
+    fs::write(
+        &file,
+        serde_json::json!({"code":"msg","text":phrase,"rank":5}).to_string(),
+    )?;
+    ensure!(
+        isolated(BINARY, dir)
+            .args(["dict", "import", "--phrases", "--apply"])
+            .arg(file)
+            .output()?
+            .status
+            .success()
+    );
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let key = |symbol| process(&rig.bus, &rig.ctx, symbol);
+    for ch in b"ms" {
+        assert!(key((*ch).into()).await?);
+    }
+    let mut updates = ctx.receive_signal("UpdateLookupTable").await?;
+    assert!(key(b'g'.into()).await?);
+    let table = next_choices(&mut updates).await?;
+    assert!(
+        table[0].starts_with("Hello, ↵ ")
+            && table[0].ends_with("Thanks!")
+            && table[0].contains('…')
+    );
+    assert!(key(0xff67).await?);
+    assert_eq!(next_choices(&mut updates).await?[0], "Preview full text");
+    assert!(key(0xff0d).await?);
+    let mut complete = String::new();
+    for i in 0..3 {
+        if i > 0 {
+            assert!(key(0xff53).await?);
+        }
+        let chunk = next_choices(&mut updates).await?;
+        assert_eq!(chunk.len(), 1);
+        complete.push_str(&chunk[0]);
+    }
+    assert_eq!(complete, phrase.replace('\n', " ↵ "));
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    assert!(key(32).await?);
+    expect_commit(&rig.ctx, &mut stream, &phrase).await?;
     Ok(())
 }
 
@@ -451,6 +659,140 @@ async fn composition_presentation_and_property_switches() -> Result<()> {
     expect_commit(&rig.ctx, &mut stream, "user123").await?;
     for &c in b"nihao " {
         assert!(key(c.into()).await?);
+    }
+    expect_commit(&rig.ctx, &mut stream, "你好").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn recent_apps_require_input_in_a_non_private_field() -> Result<()> {
+    let rig = launch(true).await?;
+    let bus = Builder::address(format!("unix:path={}/session", rig.tmp.path().display()).as_str())
+        .build()
+        .await?;
+    let management = zbus::Proxy::new(
+        &bus,
+        "org.quills.Management",
+        "/org/quills/Management",
+        "org.quills.Management",
+    )
+    .await?;
+    let version: String = management.get_property("Version").await?;
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    let recent = async || -> Result<Vec<String>> {
+        let json: String = management.call("Execute", &(r#""RecentApps""#,)).await?;
+        let reply: serde_json::Value = serde_json::from_str(&json)?;
+        Ok(serde_json::from_str(
+            reply["body"].as_str().context("missing recent apps")?,
+        )?)
+    };
+    assert!(recent().await?.is_empty());
+    // The initial engine activation can receive only an anonymous FocusIn.
+    // A subsequent client gets FocusInId once IBus knows the engine properties.
+    rig.bus
+        .call_method(BUS, rig.ctx.as_str(), CTX, "FocusOut", &())
+        .await?;
+    let ctx = activate_context(&rig.bus, "gtk4:org.quills.Editor").await?;
+    for private in [true, false] {
+        field(&rig.bus, &ctx, 0, if private { 1 << 11 } else { 0 }).await?;
+        for &key in b"nihao " {
+            assert!(process(&rig.bus, &ctx, key.into()).await?);
+        }
+        if private {
+            assert_eq!(recent().await?, Vec::<String>::new());
+        } else {
+            assert_eq!(recent().await?, ["org.quills.Editor"]);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn app_menu_changes_only_the_current_unprotected_app() -> Result<()> {
+    let rig = launch(true).await?;
+    rig.bus
+        .call_method(BUS, rig.ctx.as_str(), CTX, "FocusOut", &())
+        .await?;
+    let ctx = activate_context(&rig.bus, "gtk4:org.quills.Editor").await?;
+    let proxy = zbus::Proxy::new(&rig.bus, BUS.unwrap(), ctx.as_str(), CTX.unwrap()).await?;
+    let activate = async |name: &str, state: u32| {
+        proxy
+            .call::<_, _, ()>("PropertyActivate", &(name, state))
+            .await
+    };
+    let file = rig.tmp.path().join("cfg/quills/config.toml");
+    field(&rig.bus, &ctx, 0, 1 << 11).await?;
+    activate("app.english", 1).await?;
+    field(&rig.bus, &ctx, 0, 0).await?;
+    activate("app.english", 0).await?;
+    assert!(process(&rig.bus, &ctx, b'n'.into()).await?);
+    assert!(!file.exists());
+    activate("app.english", 1).await?;
+    timeout(Duration::from_secs(2), async {
+        while !file.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let saved = fs::read_to_string(&file)?.parse::<toml::Table>()?;
+    assert_eq!(
+        saved["apps"]["org.quills.Editor"]["mode"].as_str(),
+        Some("english")
+    );
+    // The current preedit survives the default change.
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    for c in b"ihao " {
+        assert!(process(&rig.bus, &ctx, (*c).into()).await?);
+    }
+    expect_commit(&ctx, &mut stream, "你好").await?;
+    assert!(!process(&rig.bus, &ctx, b'a'.into()).await?);
+    activate("app.auto", 1).await?;
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if !fs::read_to_string(&file)
+                .unwrap_or_default()
+                .contains("org.quills.Editor")
+            {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert!(process(&rig.bus, &ctx, b'a'.into()).await?);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires private IBus and D-Bus daemons"]
+async fn structured_fields_and_caps_lock_bypass_conversion_temporarily() -> Result<()> {
+    let rig = launch(false).await?;
+    let ctx = zbus::Proxy::new(&rig.bus, BUS.unwrap(), rig.ctx.as_str(), CTX.unwrap()).await?;
+    let press = async |key: u32, state: u32| {
+        ctx.call::<_, _, bool>("ProcessKeyEvent", &(key, 0u32, state))
+            .await
+    };
+    for (purpose, text) in [
+        (6, "user1@example.com"),
+        (5, "test1.example.com"),
+        (3, "1.5"),
+        (4, "+123"),
+    ] {
+        field(&rig.bus, &rig.ctx, purpose, 0).await?;
+        for byte in text.bytes() {
+            assert!(!process(&rig.bus, &rig.ctx, byte.into()).await?);
+        }
+    }
+    field(&rig.bus, &rig.ctx, 0, 0).await?;
+    assert!(!press(0xffe5u32, 0u32).await?);
+    for byte in b"ABC DEF, " {
+        assert!(!press(u32::from(*byte), 2u32).await?);
+    }
+    assert!(!press(0xffe5u32, 2u32).await?);
+    let mut stream = zbus::MessageStream::from(&rig.bus);
+    for &byte in b"nihao1" {
+        assert!(process(&rig.bus, &rig.ctx, byte.into()).await?);
     }
     expect_commit(&rig.ctx, &mut stream, "你好").await
 }
@@ -610,7 +952,7 @@ async fn surrounding_text_opt_in() -> Result<()> {
     };
     save("learning = false\nsurrounding = true\n")?;
     assert_eq!(requests(&mut stream, &rig).await?, 1);
-    for (purpose, hints) in [(8, 0), (9, 0), (0, 1 << 11)] {
+    for (purpose, hints) in [(8, 0), (9, 0), (6, 0), (5, 0), (0, 1 << 11)] {
         field(&rig.bus, &rig.ctx, purpose, hints).await?;
         capabilities(&rig, false).await?;
         capabilities(&rig, true).await?;

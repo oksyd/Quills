@@ -1,3 +1,11 @@
+.quills-mode {
+    padding: 7px 16px;
+    border-radius: 18px;
+    color: #f5f7fa;
+    background-color: rgba(28, 35, 46, 0.91);
+    font-weight: 600;
+}
+
 .quills-candidates .candidate-popup-content {
     padding: 5px;
     spacing: 4px;
@@ -16,6 +24,13 @@
 .quills-candidates .candidate-index {
     padding: 1px 6px 0 0;
     font-size: 0.9em;
+    color: #5d6878;
+}
+
+.quills-candidates .quills-page {
+    width: 3.2em;
+    text-align: center;
+    font-size: 0.85em;
     color: #5d6878;
 }
 
@@ -57,7 +72,8 @@
     color: #f1f4fa;
 }
 
-.quills-candidates:quills-dark .candidate-index {
+.quills-candidates:quills-dark .candidate-index,
+.quills-candidates:quills-dark .quills-page {
     color: #b2bfd1;
 }
 

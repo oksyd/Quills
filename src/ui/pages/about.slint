@@ -1,20 +1,25 @@
 import { Button, TextEdit, LineEdit, Spinner } from "std-widgets.slint";
-import { Card, PowerSwitch, Setting, Help, Section, Line, State } from "../components/common.slint";
+import { Card, Marker, PowerSwitch, Setting, Help, Section, Line, State } from "../components/common.slint";
 
 export component AboutPage inherits VerticalLayout {
     spacing: 16px;
-    private property <bool> report;
-    private property <bool> licenses;
+    in-out property <bool> report;
+    in-out property <bool> licenses;
     private property <bool> can-check: !State.update-busy && State.proxy-error == "";
+    private property <string> installed: State.installed-version != "" ? State.installed-version : State.version;
+    private property <bool> pending: State.engine-version != "" && State.engine-version != root.installed;
     Card {
         HorizontalLayout {
             cross-axis-alignment: center; spacing: 12px;
             VerticalLayout {
                 horizontal-stretch: 1;
-                Section { text: "Quills " + (State.installed-version != "" ? State.installed-version : State.version); }
+                Section {
+                    text: "Quills " + root.installed;
+                    if State.target == "updates": Marker {}
+                }
                 Help {
                     text: State.installed-version != ""
-                        ? @tr("Update installed. Sign out and back in to use it.")
+                        ? root.pending || State.engine-version == "" ? @tr("Update installed.") : @tr("Update active.")
                         : State.update-status;
                     accessible-live-region: polite;
                 }
@@ -32,9 +37,15 @@ export component AboutPage inherits VerticalLayout {
                 clicked => { State.action("update-install"); }
             }
         }
+        if root.pending || (State.installed-version != "" && State.engine-version == ""): Help {
+            text: root.pending
+                ? @tr("Quills {} is still running. Sign out and back in to use {}.", State.engine-version, root.installed)
+                : @tr("Sign out and back in to use the new version.");
+            accessible-live-region: polite;
+        }
         Line {}
         Setting {
-            label: @tr("Automatic updates");
+            anchor: "auto"; label: @tr("Automatic updates");
             caption: State.update-supported
                 ? @tr("Check daily and download stable releases. You confirm installation.")
                 : @tr("Preview builds can check versions. Install the DEB for automatic updates.");
@@ -47,7 +58,7 @@ export component AboutPage inherits VerticalLayout {
         }
         Line {}
         Setting {
-            label: @tr("HTTP proxy");
+            anchor: "proxy"; label: @tr("HTTP proxy");
             caption: @tr("For update checks and downloads only.");
             LineEdit {
                 width: 256px;
@@ -69,7 +80,10 @@ export component AboutPage inherits VerticalLayout {
         }
     }
     Card {
-        Section { text: @tr("Input source"); }
+        Section {
+            text: @tr("Input source");
+            if State.target == "source" || State.target == "diagnostics": Marker {}
+        }
         Help { text: @tr("Add and select Quills in Settings → Keyboard → Input Sources. Sign in again if it is missing."); }
         HorizontalLayout {
             alignment: start; spacing: 12px;
@@ -99,6 +113,7 @@ export component AboutPage inherits VerticalLayout {
         }
     }
     if root.licenses: Help {
+        if State.target == "credits": Marker {}
         text: "CC-CEDICT · CC BY-SA 4.0    /    Tatoeba · CC BY 2.0 FR    /    Wikimedia · CC BY 4.0, CC BY-SA 4.0";
     }
 }

@@ -8,6 +8,16 @@ use super::{
 use crate::config::Scheme;
 use std::ops::Range;
 
+pub(super) fn clause_mark(c: char) -> Option<&'static str> {
+    Some(match c {
+        ',' => "，",
+        '!' => "！",
+        '?' => "？",
+        ';' => "；",
+        _ => return None,
+    })
+}
+
 fn named(code: &str, snap: &Snapshot, private: bool) -> bool {
     snap.config.developer
         && ((!private && snap.config.spellings.contains_key(code))
@@ -16,6 +26,40 @@ fn named(code: &str, snap: &Snapshot, private: bool) -> bool {
                 .as_ref()
                 .and_then(|r| r.developer.as_ref())
                 .is_some_and(|d| d.codes.contains_key(code)))
+}
+
+/// A digit can start the numeric part of an account before the @ is typed.
+/// Give full readings and explicit phrases precedence over the heuristic.
+pub(super) fn account_stem(raw: &str, first: Option<&Candidate>) -> bool {
+    if raw.len() < 3
+        || !raw.bytes().all(|b| b.is_ascii_lowercase())
+        || first.is_some_and(|c| c.end == raw.len() && c.kind == Kind::Exact)
+    {
+        return false;
+    }
+    // No full Pinyin syllable starts with i, u or v. Other strong signals
+    // are mailbox roles and letters decoded entirely as unrelated initials
+    // with a standalone vowel. Short initialisms retain numeric selection.
+    raw.starts_with(['i', 'u', 'v'])
+        || matches!(
+            raw,
+            "account"
+                | "admin"
+                | "contact"
+                | "demo"
+                | "dev"
+                | "guest"
+                | "hello"
+                | "help"
+                | "login"
+                | "mail"
+                | "service"
+                | "support"
+                | "test"
+        )
+        || (raw.len() >= 4
+            && raw.contains(['a', 'e', 'o'])
+            && first.is_some_and(|c| c.kind == Kind::Abbreviated && c.keys.len() == raw.len()))
 }
 
 // Find the longest name at a boundary. Short suffixes of ordinary Pinyin
@@ -67,20 +111,68 @@ fn name(head: &str, tail: &str, snap: &Snapshot, private: bool) -> Option<Range<
             return matched;
         }
     }
-    // A bare v signals a version, except in the Pinyin spellings nv and lv.
+    // The caller reserves complete readings such as "mei nv" for selection.
     let prefix = head.strip_suffix(['v', 'V'])?;
     (prefix.is_empty()
         || (snap.config.scheme == Scheme::Full
             && prefix.len() >= 3
-            && prefix.bytes().all(|b| b.is_ascii_lowercase())
-            && !head.ends_with("nv")
-            && !head.ends_with("lv")))
+            && prefix.bytes().all(|b| b.is_ascii_lowercase())))
     .then_some(prefix.len()..head.len())
 }
 
-pub(super) fn follows_name(raw: &str, mark: char, snap: &Snapshot, private: bool) -> bool {
+pub(super) fn follows_name(
+    raw: &str,
+    mark: char,
+    snap: &Snapshot,
+    private: bool,
+    first: Option<&Candidate>,
+) -> bool {
+    if (raw.ends_with("nv") || raw.ends_with("lv"))
+        && first.is_some_and(|c| c.kind == Kind::Exact && c.end == raw.len())
+    {
+        return false;
+    }
     raw.bytes().any(|b| b.is_ascii_uppercase())
         || name(raw, mark.encode_utf8(&mut [0; 4]), snap, private).is_some()
+}
+
+// After a version, a tied reading from the developer lexicon is more likely
+// than an unrelated homophone. Never replace a partial or pinned first pick.
+pub(super) fn continue_clause(candidates: &mut [Candidate], len: usize, snap: &Snapshot) {
+    let Some(lex) = snap
+        .resources
+        .as_ref()
+        .and_then(|res| res.developer.as_ref())
+    else {
+        return;
+    };
+    let Some(first) = candidates.first() else {
+        return;
+    };
+    if !snap.config.developer || first.end != len || first.kind != Kind::Exact {
+        return;
+    }
+    if let Some(i) = candidates.iter().take(snap.config.page_size).position(|c| {
+        if c.end != len || c.kind != Kind::Exact || c.score + 9. <= first.score {
+            return false;
+        }
+        // A heteronym can split a term into single characters. Compare the
+        // rendered pair in dictionary form even if its readings differ.
+        c.technical_terms(lex) > 0
+            || c.keys.windows(2).any(|pair| {
+                let Some((a, _)) = pair[0].split_once('\t') else {
+                    return false;
+                };
+                let Some((b, _)) = pair[1].split_once('\t') else {
+                    return false;
+                };
+                a.chars().count() == 1
+                    && b.chars().count() == 1
+                    && lex.cues.contains(&format!("{a}{b}"))
+            })
+    }) {
+        candidates[..=i].rotate_right(1);
+    }
 }
 
 pub(super) fn protocol_start(head: &str) -> Option<usize> {
@@ -147,10 +239,17 @@ fn conversion_ranges(
     let found = name(head, tail, snap, private);
     let start = found.as_ref().map(|r| r.start).or(upper).unwrap_or(0);
     let before = 0..start;
-    if !version || matches!(head, "v" | "V") || (start == 0 && found.is_none()) {
+    if !version || (start == 0 && found.is_none()) {
         return Some((before, none));
     }
     let rest = after_version(&raw[found.map_or(mark, |r| r.end)..]);
+    // A standalone version is still plain text until a complete reading
+    // follows a separator. Keep comma-separated numbers and query values.
+    let rest = match rest.strip_prefix(|c| clause_mark(c).is_some()) {
+        Some(code) if snap.config.chinese_punctuation && start == 0 => code,
+        _ if matches!(head, "v" | "V") => return Some((before, none)),
+        _ => rest,
+    };
     // A second version can follow a connector, as in a comparison or an
     // upgrade. Do not split arbitrary identifiers containing more digits.
     let code = if let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
@@ -178,7 +277,7 @@ fn conversion_ranges(
 #[derive(Default)]
 pub(super) struct Composer {
     decoder: Decoder,
-    prefix: Option<(String, Vec<String>)>,
+    prefix: Option<(String, bool, Vec<String>)>,
 }
 
 impl Composer {
@@ -206,6 +305,11 @@ impl Composer {
         let prefix = &raw[before];
         let suffix = &raw[after.clone()];
         let trailing = &raw[after.end..];
+        let enumeration = snap.config.chinese_punctuation
+            && literal.starts_with('\\')
+            && raw.len() <= 128
+            && raw.bytes().all(|c| c.is_ascii_lowercase() || c == b'\\');
+        let boundary = literal.chars().next_back().and_then(clause_mark);
         // An abbreviation or typo in a path is weak evidence for conversion.
         let readings = |decoder: &mut Decoder, code: &str, preceding: Option<&str>| {
             let explicit = code.bytes().any(|b| b.is_ascii_uppercase());
@@ -221,6 +325,12 @@ impl Composer {
                 .filter(|c| {
                     c.end == code.len()
                         && c.kind == Kind::Exact
+                        && (!enumeration || c.keys.len() == 1)
+                        // Avoid converting arbitrary comma-separated tokens
+                        // that only happen to match isolated characters.
+                        && (boundary.is_none() || preceding.is_none() || c.keys.iter().any(|key| {
+                            key.split_once('\t').is_some_and(|(word, _)| word.chars().nth(1).is_some())
+                        }))
                         && (c.text.chars().all(is_han) || (explicit && c.text.contains(is_han)))
                 })
                 .take(9)
@@ -239,18 +349,49 @@ impl Composer {
                     };
                 }
                 candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+                if preceding.is_some() && boundary.is_some() {
+                    continue_clause(&mut candidates, code.len(), snap);
+                }
             }
             candidates.into_iter().map(|c| c.text).collect::<Vec<_>>()
         };
-        if self.prefix.as_ref().is_none_or(|(raw, _)| raw != prefix) {
+        if self
+            .prefix
+            .as_ref()
+            .is_none_or(|(raw, list, _)| raw != prefix || *list != enumeration)
+        {
             if self.prefix.is_some() {
                 self.decoder.reset();
             }
             let left = readings(&mut self.decoder, prefix, None);
             self.decoder.reset();
-            self.prefix = Some((prefix.into(), left));
+            self.prefix = Some((prefix.into(), enumeration, left));
         }
-        let left = &self.prefix.as_ref().unwrap().1;
+        let left = &self.prefix.as_ref().unwrap().2;
+        // A bare backslash can also separate a Chinese enumeration. Require
+        // complete multi-character readings on both sides and always offer
+        // the spelling. A drive, extension, digit or directory prefix wins.
+        if enumeration && let Some(first) = left.first().filter(|s| s.chars().count() >= 2) {
+            let mut list = first.clone();
+            for part in literal[1..].split('\\') {
+                if part.len() < 2 {
+                    return (vec![], true);
+                }
+                let options = readings(&mut self.decoder, part, Some(""));
+                let Some(word) = options.first().filter(|s| s.chars().count() >= 2) else {
+                    return (vec![], true);
+                };
+                list.push('、');
+                list.push_str(word);
+            }
+            return (
+                vec![
+                    Candidate::mixed(&list, "", "", raw.len()),
+                    Candidate::literal(raw, raw.len()),
+                ],
+                true,
+            );
+        }
         // Relative paths can start with valid syllables (data, foo, bin).
         // Require a verb or preposition before interpreting a slash as a boundary.
         if !prefix.is_empty()
@@ -281,6 +422,16 @@ impl Composer {
         if left.is_empty() && !convert {
             return (vec![], true);
         }
+        let localized;
+        let literal = if convert
+            && snap.config.chinese_punctuation
+            && let Some(mark) = boundary
+        {
+            localized = format!("{}{mark}", &literal[..literal.len() - 1]);
+            &localized
+        } else {
+            literal
+        };
         // Vary one side at a time to keep both sets of alternatives reachable.
         let last = if convert {
             for text in &mut right {

@@ -246,6 +246,43 @@ fn user_data_does_not_override_installed_resources_through_a_symlink() -> Result
 }
 
 #[test]
+fn import_rime_and_round_trip_multiline_phrases_offline() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let run = |args: &[&str]| ok(command(home).args(args));
+    fs::write(
+        home.join("words.dict.yaml"),
+        "# Rime dictionary\n---\nname: demo\n...\n羽毛\tyu mao\t36\n",
+    )?;
+    assert!(run(&["dict", "import", "words.dict.yaml"]).contains("New: 1"));
+    assert!(!run(&["dict", "search"]).contains("羽毛"));
+    run(&["dict", "import", "words.dict.yaml", "--apply"]);
+    assert!(run(&["dict", "search", "羽毛"]).contains("yu mao"));
+    run(&["dict", "phrase", "msg", "Line one\nLine two"]);
+    run(&["dict", "export", "phrases.jsonl", "--phrases"]);
+    let file = fs::read_to_string(home.join("phrases.jsonl"))?;
+    assert_eq!(file.lines().count(), 1);
+    assert!(!file.contains("羽毛") && !file.contains("\"id\""));
+    let fresh = home.join("fresh");
+    fs::create_dir(&fresh)?;
+    fs::write(fresh.join("messages.jsonl"), &file)?;
+    let import = |apply: bool| {
+        let mut cmd = command(&fresh);
+        cmd.args(["dict", "import", "messages.jsonl", "--phrases"]);
+        if apply {
+            cmd.arg("--apply");
+        }
+        ok(&mut cmd)
+    };
+    let summary = import(false);
+    assert!(summary.contains("Preview only") && !summary.contains("Line one"));
+    assert!(!ok(command(&fresh).args(["dict", "search"])).contains("Line one"));
+    import(true);
+    assert!(ok(command(&fresh).args(["dict", "search"])).contains("Line one\nLine two"));
+    Ok(())
+}
+
+#[test]
 fn offline_cli_backup_and_recovery_in_a_new_home() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();

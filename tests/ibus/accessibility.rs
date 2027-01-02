@@ -303,6 +303,15 @@ async fn check_controls(check: Check) -> Result<()> {
     let mut rig = launch(keyboard).await?;
     let dir = rig.tmp.path();
     let chinese = matches!(check, Check::Chinese);
+    if keyboard {
+        ensure!(
+            isolated(BINARY, dir)
+                .args(["dict", "phrase", "msg", "Hello,\r\nthere!👩‍💻"])
+                .output()?
+                .status
+                .success()
+        );
+    }
     if chinese {
         let file = dir.join("chinese.toml");
         fs::write(&file, "language = \"zh\"\nlearning = false\n")?;
@@ -362,14 +371,10 @@ async fn check_controls(check: Check) -> Result<()> {
         "[Desktop Entry]\nType=Application\nName=Sample Editor\n",
     )?;
     if !keyboard {
-        // Reopening a child must work without an earlier in-memory tab selection.
+        // Restore the child page without overriding the default window size.
         let state = dir.join("state/quills");
         fs::create_dir_all(&state)?;
-        let page = if chinese { 4 } else { 5 };
-        fs::write(
-            state.join("window.toml"),
-            format!("page = {page}\nwidth = 920\nheight = 684\n"),
-        )?;
+        fs::write(state.join("page"), if chinese { "4" } else { "5" })?;
     }
     // If the explicit update proxy is ignored, fail locally instead of using
     // a proxy inherited from the desktop.
@@ -417,7 +422,13 @@ async fn check_controls(check: Check) -> Result<()> {
     let add_app = label(["添加应用", "Add application"]);
     let private = label(["隐私模式", "Private mode"]);
     let words = label(["我的词语", "My words"]);
-    let general = [practice, dark, system, about_tab];
+    let general = [
+        practice,
+        label(["浏览候选", "Browse candidates"]),
+        dark,
+        system,
+        about_tab,
+    ];
     let input = [
         label(["拼音方案", "Pinyin scheme"]),
         label(["每页候选数", "Candidates per page"]),
@@ -470,24 +481,32 @@ async fn check_controls(check: Check) -> Result<()> {
         Ok(())
     };
     use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt;
     let (x, screen) = x11rb::connect(Some(&display))?;
     let windows = panel::settings_windows(&x, x.setup().roots[screen].root)?;
     let [id] = windows.as_slice() else {
         anyhow::bail!("expected an isolated settings window");
     };
     keys(&["windowfocus", &id.to_string()])?;
+    let size = x.get_geometry(*id)?.reply()?;
     if keyboard {
-        use x11rb::protocol::xproto::ConnectionExt;
-        let size = x.get_geometry(*id)?.reply()?;
-        ensure!(
-            size.width <= 1024 && size.height <= 600,
-            "settings exceed the display"
-        );
+        assert_eq!(size.width, 840);
+        ensure!(size.height <= 600, "settings exceed the display");
         // Before setup, practice is optional and receives focus when opened.
         wait_page(&bus, &["Open Keyboard Settings", "Try here"]).await?;
         tab_to(&bus, &keys, "Try here").await?;
         keys(&["key", "Return"])?;
         wait_page(&bus, &[practice, "Hide practice"]).await?;
+        keys(&["key", "m", "s", "g"])?;
+        wait_page(&bus, &["Full text · Shift+F10"]).await?;
+        // xdotool adds Alt when resolving the F10 name on this Xvfb keymap.
+        keys(&["key", "shift+76"])?;
+        wait_page(&bus, &["1 Preview full text"]).await?;
+        keys(&["key", "space"])?;
+        wait_page(&bus, &["1 Hello, ↵ there!👩‍💻"]).await?;
+        keys(&["key", "space", "BackSpace"])?;
+        wait_page(&bus, &["Hello, ↵ there!"]).await?;
+        keys(&["key", "--repeat", "13", "BackSpace"])?;
         keys(&["key", "n", "i", "equal"])?;
         let second = wait_page(&bus, &["Change page", "-  ="]).await?;
         ensure!(second.iter().any(|(name, _)| name.starts_with("2 / ")));
@@ -496,10 +515,15 @@ async fn check_controls(check: Check) -> Result<()> {
         ensure!(first.iter().any(|(name, _)| name.starts_with("1 / ")));
         keys(&["key", "Escape"])?;
         keys(&["key", "n", "i", "h", "a", "o"])?;
-        wait_page(&bus, &["ni hao"]).await?;
+        wait_page(&bus, &["ni hao", "Edit word · Shift+←"]).await?;
+        keys(&["key", "equal", "2"])?;
+        wait_page(&bus, &["尼hao", "Undo selection · Shift+Esc"]).await?;
+        keys(&["key", "shift+Escape"])?;
+        let restored = wait_page(&bus, &["ni hao", "2 尼"]).await?;
+        ensure!(restored.iter().any(|(name, _)| name.starts_with("2 / ")));
+        keys(&["key", "minus"])?;
         keys(&["key", "shift+Up", "shift+Delete"])?;
         wait_page(&bus, &["ni"]).await?;
-        // xdotool adds Alt when resolving the F10 name on this Xvfb keymap.
         keys(&["key", "shift+76"])?;
         wait_page(&bus, &["1 Plain text · Shift+Enter"]).await?;
         keys(&[
@@ -541,6 +565,9 @@ async fn check_controls(check: Check) -> Result<()> {
 
         // Simulate returning from Settings with a new source in the private keyfile.
         keys(&["windowfocus", &x.setup().roots[screen].root.to_string()])?;
+        rig.bus
+            .call_method(BUS, ROOT, BUS, "SetGlobalEngine", &("xkb:us::eng",))
+            .await?;
         ensure!(
             app("gsettings")
                 .args([
@@ -559,6 +586,28 @@ async fn check_controls(check: Check) -> Result<()> {
                 .iter()
                 .any(|(name, _)| name == "Open Keyboard Settings")
         );
+        let (_, (owner, path)) = current.iter().find(|(name, _)| name == practice).unwrap();
+        for inactive in [true, false] {
+            if !inactive {
+                rig.bus
+                    .call_method(BUS, ROOT, BUS, "SetGlobalEngine", &("quills",))
+                    .await?;
+            }
+            let start = Instant::now();
+            loop {
+                let entry =
+                    zbus::Proxy::new(&bus, owner.as_str(), path.as_str(), ACCESSIBLE).await?;
+                let description = entry.get_property::<String>("Description").await?;
+                if description.contains("Select Quills") == inactive {
+                    break;
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "inactive={inactive}: {description}"
+                );
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
         tab_to(&bus, &keys, dictionaries_tab).await?;
         keys(&["key", "Return"])?;
         wait_page(&bus, &[words]).await?;
@@ -591,8 +640,11 @@ async fn check_controls(check: Check) -> Result<()> {
         assert_eq!(saved["follow_system"].as_bool(), Some(false));
         assert_eq!(saved["learning"].as_bool(), Some(true));
         assert_eq!(saved["privacy"].as_bool(), Some(false));
-        // The inactive word draft must survive destruction of the dictionary page.
+        // The last row stays visible at minimum size without the shortcut hints.
         keys(&["windowsize", &id.to_string(), "680", "480"])?;
+        let small = wait_page(&bus, &[practice, "Display language", "简体中文"]).await?;
+        ensure!(!small.iter().any(|(name, _)| name == "Browse candidates"));
+        // The inactive word draft must survive destruction of the dictionary page.
         for (control, destination) in [("Dictionaries", "New word"), ("New word", "Save word")] {
             current = wait_page(&bus, &[control]).await?;
             activate_control(&bus, &current, control).await?;
@@ -606,12 +658,51 @@ async fn check_controls(check: Check) -> Result<()> {
         activate_control(&bus, &current, "Close").await?;
         current = wait_page(&bus, &["Discard and close", "Keep editing"]).await?;
         activate_control(&bus, &current, "Keep editing").await?;
+        // A search must not edit the underlying draft. Opening a result
+        // should reveal the actual control, even far below the fold.
+        keys(&["key", "ctrl+f"])?;
+        wait_page(&bus, &["Find a setting"]).await?;
+        keys(&["type", "absent-setting"])?;
+        wait_page(&bus, &["No matching settings"]).await?;
+        keys(&["key", "Escape"])?;
+        wait_page(&bus, &["Save word"]).await?;
+        for (query, expected) in [
+            ("shortcuts", "Reset shortcuts"),
+            ("semicolon", "Quick selection"),
+            ("http proxy", "HTTP proxy"),
+            ("my words", "Save word"),
+        ] {
+            keys(&["key", "ctrl+f"])?;
+            wait_page(&bus, &["Find a setting"]).await?;
+            keys(&["type", query])?;
+            keys(&["key", "Return"])?;
+            let view = wait_page(&bus, &[expected]).await?;
+            ensure!(!view.iter().any(|(name, _)| name == "Find a setting"));
+            if expected == "Quick selection" {
+                activate_control(&bus, &view, expected).await?;
+                persisted(&config, "quick_select", true).await?;
+            }
+        }
         for (control, destination) in [
             ("Phrases", "New phrase"),
             ("General", "Pinyin practice"),
             ("Dictionaries", "New phrase"),
             ("My words", "Save word"),
             ("Save word", "Find a word or reading"),
+            ("General", "Pinyin practice"),
+        ] {
+            current = wait_page(&bus, &[control]).await?;
+            activate_control(&bus, &current, control).await?;
+            wait_page(&bus, &[destination]).await?;
+        }
+        // Practice must see a newly saved custom word without restarting.
+        tab_to(&bus, &keys, practice).await?;
+        keys(&["key", "y", "u", "m", "a", "o"])?;
+        wait_page(&bus, &["1 quills"]).await?;
+        keys(&["key", "space"])?;
+        wait_page(&bus, &["你好quills"]).await?;
+        for (control, destination) in [
+            ("Dictionaries", "Find a word or reading"),
             ("quills    ·    yu mao", "Edit word"),
             ("Ranking", "Apply ranking"),
             ("Cancel", "Find a word or reading"),
@@ -648,6 +739,17 @@ async fn check_controls(check: Check) -> Result<()> {
         assert_eq!(entry, ("quills".into(), "yu mao".into()));
         return Ok(());
     }
+
+    assert_eq!((size.width, size.height), (840, 600));
+    let (_, (owner, path)) = current
+        .iter()
+        .find(|(name, _)| name == practice)
+        .context("missing practice input")?;
+    let entry = zbus::Proxy::new(&bus, owner.as_str(), path.as_str(), ACCESSIBLE).await?;
+    assert_eq!(
+        entry.get_property::<String>("Description").await?,
+        label(["练习内容不参与学习", "Learning is off here"])
+    );
 
     if chinese {
         // The first activation must not reset the page or write the file.
@@ -727,6 +829,31 @@ async fn check_controls(check: Check) -> Result<()> {
     current = wait_page(&bus, &[private, learning, back_dictionaries, about_tab]).await?;
     activate_control(&bus, &current, learning).await?;
     persisted(&config, "learning", true).await?;
+    // The actual IBus client name can differ from every installed launcher.
+    // It must still be selectable, with the recent status exposed to AT-SPI.
+    let client = activate_context(&rig.bus, "gtk4:org.quills.Client").await?;
+    for key in [u32::from(b'a'), 0xff0d] {
+        ensure!(process(&rig.bus, &client, key).await?);
+    }
+    current = wait_page(&bus, &[input_tab]).await?;
+    activate_control(&bus, &current, input_tab).await?;
+    current = scroll_down_to(&bus, &keys, &[apps]).await?;
+    activate_control(&bus, &current, apps).await?;
+    current = wait_page(&bus, &[add_app]).await?;
+    activate_control(&bus, &current, add_app).await?;
+    current = wait_page(&bus, &["org.quills.Client", dictionaries_tab]).await?;
+    let (_, (owner, path)) = current
+        .iter()
+        .find(|(name, _)| name == "org.quills.Client")
+        .unwrap();
+    let recent = zbus::Proxy::new(&bus, owner.as_str(), path.as_str(), ACCESSIBLE).await?;
+    assert_eq!(
+        recent.get_property::<String>("Description").await?,
+        label(["最近使用", "Recent"])
+    );
+    activate_control(&bus, &current, dictionaries_tab).await?;
+    current = wait_page(&bus, &[privacy]).await?;
+    activate_control(&bus, &current, privacy).await?;
     current = wait_page(&bus, &[private]).await?;
     activate_control(&bus, &current, private).await?;
     current = wait_page(&bus, &[private, label(["已暂停", "Paused"])]).await?;
@@ -776,8 +903,25 @@ async fn check_controls(check: Check) -> Result<()> {
     let save = label(["保存词条", "Save word"]);
     let tools = label(["导入与导出", "Import & export"]);
     let reset_page = label(["本页恢复默认", "Reset page"]);
+    let hidden = label(["只看已隐藏", "Hidden only"]);
+    let empty = label(["没有已隐藏的候选词", "No hidden candidates"]);
+    ensure!(
+        isolated(BINARY, dir)
+            .args(["dict", "prefer", "ni", "泥", "ni", "hide"])
+            .output()?
+            .status
+            .success()
+    );
     activate_control(&bus, &current, dictionaries_tab).await?;
-    current = wait_page(&bus, &[words, new, tools]).await?;
+    current = wait_page(&bus, &[words, new, tools, hidden]).await?;
+    activate_control(&bus, &current, hidden).await?;
+    let restore = label([
+        "恢复 泥    ·    ni    ·    全拼",
+        "Restore 泥    ·    ni    ·    Full Pinyin",
+    ]);
+    current = wait_page(&bus, &[restore]).await?;
+    activate_control(&bus, &current, restore).await?;
+    current = wait_page(&bus, &[empty, new]).await?;
     ensure!(
         !current
             .iter()
@@ -891,6 +1035,15 @@ async fn check_controls(check: Check) -> Result<()> {
     current = wait_page(&bus, &[reset]).await?;
     ensure!(!current.iter().any(|(name, _)| name == clear));
     persisted(&config, "shortcuts", toml::Table::new()).await?;
+    // Recording takes precedence over the settings window's Find command.
+    activate_control(&bus, &current, label(["中英文切换", "Chinese / English"])).await?;
+    keys(&["key", "ctrl+f"])?;
+    let recorded = toml::Table::from_iter([("mode".to_owned(), "Ctrl+F".into())]);
+    persisted(&config, "shortcuts", recorded).await?;
+    keys(&["key", "ctrl+f"])?;
+    wait_page(&bus, &[label(["搜索设置", "Find a setting"])]).await?;
+    keys(&["key", "Escape"])?;
+    current = wait_page(&bus, &[reset]).await?;
     activate_control(&bus, &current, reset).await?;
     wait_page(&bus, &[clear]).await?;
     let defaults = toml::Table::from_iter([("mode".to_owned(), "Shift".into())]);

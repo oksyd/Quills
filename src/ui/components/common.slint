@@ -8,13 +8,19 @@ export struct EntryRow {
 export struct AppRow { id: string, mode: int, no-learn: bool }
 export struct ConflictRow { id: string, local: string, remote: string }
 export struct DomainRow { name: string, size: int, active: bool }
+export struct SearchHit { page: int, title: string, target: string }
 
-export enum SourceIssue { none, missing, unregistered, unavailable }
+export enum SourceIssue { none, missing, unregistered, unavailable, inactive }
 export enum StyleIssue { unavailable, none, missing, restart, blocked, locked, outdated, failed, high-contrast, rejected }
 export struct CandidateStyle { active: bool, issue: StyleIssue }
 export enum InputGroup { basics, candidates, assistance, fuzzy, shortcuts }
 
 export global State {
+    in-out property <string> health;
+    in-out property <bool> practice-limited;
+    in-out property <string> target;
+    pure callback find-settings(string, bool, bool) -> [SearchHit];
+    callback reveal(length);
     in-out property <int> page;
     in-out property <bool> en;
     // 0 follows the compositor. Theme changes never rewrite user preferences.
@@ -33,6 +39,7 @@ export global State {
     in-out property <string> update-status;
     in-out property <string> update-version;
     in-out property <string> installed-version;
+    in-out property <string> engine-version;
     in-out property <string> update-proxy;
     in-out property <bool> proxy-dirty;
     in-out property <string> proxy-error;
@@ -65,6 +72,7 @@ export global State {
     in-out property <bool> fuzzy-in;
     in-out property <int> count;
     in-out property <int> page-keys;
+    in-out property <bool> quick-select;
     in-out property <int> layout;
     out property <bool> vertical: layout != 1;
     in-out property <CandidateStyle> candidate-style;
@@ -92,6 +100,10 @@ export global State {
     in-out property <string> domain;
     in-out property <int> scope;
     in-out property <bool> overwrite;
+    in-out property <bool> transfer-phrases;
+    in-out property <string> undo-import;
+    in-out property <bool> undo-phrases;
+    in-out property <bool> importing;
     in-out property <string> conflict-id;
     in-out property <[ConflictRow]> conflicts;
     in-out property <string> file-preview;
@@ -110,6 +122,8 @@ export global State {
     in-out property <[string]> choices;
     in-out property <int> chosen;
     callback action(string);
+    callback prepare-practice(bool);
+    pure callback inline-text(string) -> string;
     callback press(string, int, bool);
     callback choose(int);
     out property <color> bg: dark ? #191e27 : #ffffff;
@@ -149,6 +163,7 @@ export global State {
     changed fuzzy-in => { self.action("autosave"); }
     changed count => { self.action("autosave"); }
     changed page-keys => { self.action("autosave"); }
+    changed quick-select => { self.action("autosave"); }
     changed layout => { self.action("autosave"); }
     changed annotations => { self.action("autosave"); }
     changed completion => { self.action("autosave"); }
@@ -170,6 +185,10 @@ export global State {
         else if self.proxy-dirty { self.action("update-proxy-save"); }
     }
     changed file => { self.confirm = ""; self.file-preview = ""; }
+    changed transfer-phrases => {
+        self.file = ""; self.confirm = ""; self.overwrite = false;
+        self.file-preview = ""; self.notice = "";
+    }
     changed overwrite => { self.confirm = ""; self.file-preview = ""; }
     changed scope => { self.confirm = ""; self.file-preview = ""; }
 }
@@ -187,14 +206,15 @@ export component Help inherits Text {
 
 export component Card inherits Rectangle {
     in property <bool> compact;
+    in property <length> row-spacing: compact ? 8px : 12px;
     border-radius: 12px; border-width: 1px; border-color: State.line;
     background: State.surface;
     vertical-stretch: 0;
     VerticalLayout {
         padding-left: 19px; padding-right: 19px;
-        padding-top: root.compact ? 12px : 19px;
+        padding-top: root.compact ? root.row-spacing + 4px : 19px;
         padding-bottom: self.padding-top;
-        spacing: root.compact ? 8px : 12px;
+        spacing: root.row-spacing;
         @children
     }
 }
@@ -203,9 +223,22 @@ export component Line inherits Rectangle {
     background: State.line; height: 1px;
 }
 
+// Measure the actual row after conditional pages and disclosures are laid
+// out. This keeps the destination independent of scale, language and font.
+export component Marker inherits Rectangle {
+    x: -10px; y: 1px; width: 3px;
+    border-radius: 1.5px;
+    background: State.primary;
+    Timer {
+        interval: 16ms;
+        triggered => { self.stop(); State.reveal(root.absolute-position.y); }
+    }
+}
+
 export component Setting inherits HorizontalLayout {
     cross-axis-alignment: center;
     in property <string> label;
+    in property <string> anchor;
     in property <string> caption;
     spacing: 16px;
     min-height: 34px;
@@ -213,7 +246,10 @@ export component Setting inherits HorizontalLayout {
         alignment: center;
         spacing: 3px;
         horizontal-stretch: 1;
-        Text { text: root.label; color: State.ink; font-size: 15px; vertical-alignment: center; }
+        Text {
+            text: root.label; color: State.ink; font-size: 15px; vertical-alignment: center;
+            if root.anchor != "" && State.target == root.anchor: Marker {}
+        }
         if root.caption != "": Help { text: root.caption; }
     }
     @children
@@ -273,6 +309,7 @@ export component Chevron inherits Path {
 }
 
 export component OptionRow inherits Action {
+    in property <string> anchor;
     in property <string> caption;
     in property <Direction> direction: Direction.right;
     accessible-description: root.caption;
@@ -292,6 +329,7 @@ export component OptionRow inherits Action {
             Text {
                 text: root.label; color: State.ink; font-size: 15px;
                 font-weight: 550; accessible-role: none;
+                if root.anchor != "" && State.target == root.anchor: Marker {}
             }
             if root.caption != "": Help {
                 text: root.caption; accessible-role: none;

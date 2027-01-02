@@ -49,17 +49,22 @@ component SetupGuide inherits Rectangle {
 
 export component GeneralPage inherits VerticalLayout {
     in property <bool> compact;
+    in property <length> viewport-height;
     private property <bool> practice;
-    spacing: root.compact ? 8px : 12px;
-    if State.source-issue != SourceIssue.none: SetupGuide { practice <=> root.practice; }
-    if State.active && (State.source-issue == SourceIssue.none || root.practice): Practice {
+    private property <bool> needs-setup: State.source-issue != SourceIssue.none && State.source-issue != SourceIssue.inactive;
+    // Keep all five settings visible at minimum height without shrinking controls.
+    spacing: root.viewport-height < 410px ? 5px : root.compact ? 8px : 12px;
+    if root.needs-setup: SetupGuide { practice <=> root.practice; }
+    if State.active && (!root.needs-setup || root.practice): Practice {
         focus-on-open: root.practice;
-        compact: root.compact;
+        // Keep the shortcut row when it fits alongside both settings cards.
+        compact: root.viewport-height < 450px;
     }
     Card {
         compact: root.compact;
+        row-spacing: root.spacing;
         Setting {
-            label: @tr("Initial mode");
+            anchor: "mode"; label: @tr("Initial mode");
             Segments {
                 first: @tr("Chinese"); second: @tr("English");
                 right <=> State.english;
@@ -67,7 +72,7 @@ export component GeneralPage inherits VerticalLayout {
         }
         Line {}
         Setting {
-            label: @tr("Output script");
+            anchor: "script"; label: @tr("Output script");
             Segments {
                 first: @tr("Simplified"); second: @tr("Traditional");
                 right <=> State.traditional;
@@ -75,15 +80,16 @@ export component GeneralPage inherits VerticalLayout {
         }
         Line {}
         Toggle {
-            label: @tr("Pinyin conversion");
+            anchor: "conversion"; label: @tr("Pinyin conversion");
             caption: State.active ? "" : @tr("Turn on Pinyin to type Chinese and practice here.");
             checked <=> State.active;
         }
     }
     Card {
         compact: root.compact;
+        row-spacing: root.spacing;
         Setting {
-            label: @tr("Appearance");
+            anchor: "appearance"; label: @tr("Appearance");
             Segments {
                 appearance: true; choice <=> State.appearance;
                 first: @tr("Light"); second: @tr("Dark");
@@ -91,7 +97,7 @@ export component GeneralPage inherits VerticalLayout {
         }
         Line {}
         Setting {
-            label: @tr("Display language");
+            anchor: "language"; label: @tr("Display language");
             Segments { first: "简体中文"; second: "English"; right <=> State.en; }
         }
     }

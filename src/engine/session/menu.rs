@@ -9,6 +9,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 // A requested undo belongs to the write, even if the user immediately
 // starts a new spelling. Only the original composition may refresh its UI.
@@ -35,8 +36,10 @@ pub enum EditResult {
     UndoFailed,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Item {
+    AddWord { text: String, py: String },
+    Preview,
     Pin,
     Unpin,
     Demote,
@@ -49,11 +52,14 @@ enum Item {
     Literal,
     Convert,
     Undo,
+    Unlock,
 }
 
 impl Item {
-    fn label(self) -> String {
+    fn label(&self) -> String {
         match self {
+            Self::AddWord { text, py } => tf!("Add “{}” · {}", text, py),
+            Self::Preview => tr!("Preview full text").into(),
             Self::Pin => tr!("Pin").into(),
             Self::Unpin => tr!("Unpin").into(),
             Self::Demote => tr!("Move down").into(),
@@ -66,6 +72,7 @@ impl Item {
             Self::Literal => tr!("Plain text · Shift+Enter").into(),
             Self::Convert => tr!("Resume conversion · Shift+Enter").into(),
             Self::Undo => tr!("Undo last change").into(),
+            Self::Unlock => tr!("Undo selection · Shift+Esc").into(),
         }
     }
 }
@@ -74,23 +81,108 @@ pub struct CandidateMenu {
     target: usize,
     items: Vec<Item>,
     pub cursor: usize,
+    preview: Option<Preview>,
+}
+
+struct Preview {
+    pages: Vec<String>,
+    page: usize,
+}
+
+impl Preview {
+    // A single bounded row works in horizontal panels and on narrow screens.
+    // Keep combining marks and joined emoji attached to their base character.
+    fn new(label: &str) -> Self {
+        let mut pages = vec![];
+        let mut start = 0;
+        let mut width = 0;
+        for (i, cluster) in label.grapheme_indices(true) {
+            let cells = if cluster.is_ascii() { 1 } else { 2 };
+            if width + cells > 40 {
+                pages.push(label[start..i].into());
+                width = 0;
+                start = i;
+            }
+            width += cells;
+        }
+        pages.push(label[start..].into());
+        Self { pages, page: 0 }
+    }
 }
 
 impl CandidateMenu {
     pub fn labels(&self) -> impl Iterator<Item = String> + '_ {
-        self.items.iter().map(|i| i.label())
+        let preview = self.preview.as_ref().map(|p| p.pages[p.page].clone());
+        preview.into_iter().chain(
+            self.items
+                .iter()
+                .filter(|_| self.preview.is_none())
+                .map(|i| i.label()),
+        )
     }
 
     pub fn title(&self, session: &Session) -> String {
-        let hint = tr!("Esc to go back");
-        match session.candidates.get(self.target) {
-            Some(c) => format!("{}  ·  {hint}", c.text),
-            None => hint.into(),
+        if let Some(p) = &self.preview {
+            return tf!(
+                "Full text {} / {} · ← → to browse · Space to insert · Esc back",
+                p.page + 1,
+                p.pages.len()
+            );
         }
+        let hint = tr!("Esc to go back");
+        let Some(choice) = session.candidates.get(self.target) else {
+            return hint.into();
+        };
+        let label = crate::i18n::excerpt(&choice.text, 20);
+        if let Some(py) = choice.corrected_reading() {
+            return format!("{label} · {py}  ·  {hint}");
+        }
+        format!("{label}  ·  {hint}")
     }
 }
 
 impl Session {
+    pub fn candidate_hint(&self) -> Option<String> {
+        if let Some(hint) = self.hint {
+            return Some(hint.into());
+        }
+        let choice = self.candidates.get(self.highlight)?;
+        if choice.needs_preview() {
+            return Some(tr!("Full text · Shift+F10").into());
+        }
+        if !self.config().annotations
+            && let Some(py) = choice.corrected_reading()
+        {
+            return Some(tf!("Correction · {}", py));
+        }
+        None
+    }
+
+    pub fn practice_hint(&self) -> Option<String> {
+        self.candidate_hint()
+            .or_else(|| self.practice_shortcut().map(str::to_owned))
+    }
+
+    fn practice_shortcut(&self) -> Option<&'static str> {
+        if !self.locked.is_empty() {
+            Some(tr!("Undo selection · Shift+Esc"))
+        } else if self.page() > 0 {
+            None
+        } else if self.can_revise(self.highlight) {
+            Some(tr!("Edit word · Shift+←"))
+        } else if self.input.len() >= 3
+            && self.conversion == Conversion::Pinyin
+            && self
+                .candidates
+                .first()
+                .is_none_or(|c| c.kind != super::Kind::Exact || c.end < self.input.len())
+        {
+            Some(tr!("Plain text · Shift+Enter"))
+        } else {
+            None
+        }
+    }
+
     fn can_edit(&self) -> bool {
         self.personal_writable() && self.saving.is_none()
     }
@@ -133,6 +225,9 @@ impl Session {
             return Action::default();
         }
         let mut items = vec![];
+        if choice.is_some_and(|c| c.needs_preview()) {
+            items.push(Item::Preview);
+        }
         if let Some(change) = self.rank_change(target, Preference::Normal) {
             items.push(if matches!(change.before, Preference::Pin(_)) {
                 Item::Unpin
@@ -152,6 +247,11 @@ impl Session {
                 items.push(Item::Forget);
             }
         }
+        if self.can_edit()
+            && let Some((text, py)) = self.combined_word(target)
+        {
+            items.push(Item::AddWord { text, py });
+        }
         if let Some(c) = choice
             && c.text.chars().all(is_han)
         {
@@ -164,7 +264,11 @@ impl Session {
         if self.can_revise(target) {
             items.push(Item::Revise);
         }
-        if !self.input.is_empty() {
+        let undo = self.can_edit() && self.undo.is_some();
+        // Reserve a number for undo. Plain text is always available with
+        // Shift+Enter, even when all nine number keys are already in use.
+        let reserved = usize::from(undo || !self.locked.is_empty());
+        if !self.input.is_empty() && items.len() + reserved < 9 {
             match self.conversion {
                 Conversion::Pinyin => items.push(Item::Literal),
                 Conversion::Literal => items.push(Item::Convert),
@@ -173,13 +277,15 @@ impl Session {
             }
         }
         let mut cursor = 0;
-        if self.can_edit() && self.undo.is_some() {
+        if undo {
             // Keep the numbered commands stable. A right click still targets
             // the clicked word, while the keyboard offers an immediate undo.
             if index.is_none() && self.hint.is_some() {
                 cursor = items.len();
             }
             items.push(Item::Undo);
+        } else if !self.locked.is_empty() {
+            items.push(Item::Unlock);
         }
         if items.is_empty() {
             return Action::default();
@@ -188,6 +294,7 @@ impl Session {
             target,
             items,
             cursor,
+            preview: None,
         });
         Action::consumed()
     }
@@ -201,7 +308,7 @@ impl Session {
             return Some(if self.can_edit() && self.undo.is_some() {
                 self.activate(Item::Undo, self.highlight, now)
             } else {
-                Action::default()
+                self.unlock_last(now)
             });
         }
         if let Key::Menu(index) = key {
@@ -213,6 +320,31 @@ impl Session {
         let menu = self.menu.as_mut()?;
         if mods & !1 != 0 {
             return Some(Action::default());
+        }
+        if let Some(preview) = &mut menu.preview {
+            let last = preview.pages.len() - 1;
+            match key {
+                Key::Left | Key::Up | Key::PageUp | Key::PanelPageUp => {
+                    preview.page = preview.page.saturating_sub(1)
+                }
+                Key::Right | Key::Down | Key::PageDown | Key::PanelPageDown => {
+                    preview.page = (preview.page + 1).min(last)
+                }
+                Key::Home => preview.page = 0,
+                Key::End => preview.page = last,
+                Key::Enter | Key::Space | Key::Click(0) | Key::Char('1') => {
+                    let target = menu.target;
+                    self.menu = None;
+                    return Some(self.confirm(target, "", now, true));
+                }
+                Key::Escape => self.menu = None,
+                Key::Char('2'..='9') | Key::Click(_) => {}
+                _ => {
+                    self.menu = None;
+                    return None;
+                }
+            }
+            return Some(Action::consumed());
         }
         let last = menu.items.len() - 1;
         let selection = match key {
@@ -245,15 +377,23 @@ impl Session {
                 return None;
             }
         };
-        let Some(&item) = selection.and_then(|i| menu.items.get(i)) else {
+        let Some(item) = selection.and_then(|i| menu.items.get(i)).cloned() else {
             return Some(Action::consumed());
         };
         let target = menu.target;
+        if matches!(item, Item::Preview) {
+            menu.preview = Some(Preview::new(&self.candidates[target].label(false)));
+            menu.cursor = 0;
+            return Some(Action::consumed());
+        }
         self.menu = None;
         Some(self.activate(item, target, now))
     }
 
     fn activate(&mut self, item: Item, target: usize, now: u64) -> Action {
+        if matches!(item, Item::Unlock) {
+            return self.unlock_last(now);
+        }
         if matches!(item, Item::Revise) {
             self.start_revision(target, now);
             return Action::consumed();
@@ -270,7 +410,12 @@ impl Session {
         if !self.can_edit() {
             return Action::consumed();
         }
-        let edit = if matches!(item, Item::Undo) {
+        let edit = if let Item::AddWord { ref text, ref py } = item {
+            CandidateEdit::AddWord {
+                text: text.clone(),
+                py: py.clone(),
+            }
+        } else if matches!(item, Item::Undo) {
             let Some(change) = self.undo.as_deref() else {
                 return Action::consumed();
             };
@@ -340,6 +485,13 @@ impl Session {
         }
         if result == EditResult::Failed {
             self.hint = Some(tr!("Could not save the change"));
+            return true;
+        }
+        if matches!(edit.change, CandidateEdit::AddWord { .. }) {
+            // Keep the final syllable and its candidate numbers stable.
+            Arc::make_mut(&mut self.snapshot.personal).words = snapshot.personal.words.clone();
+            self.decoder.reset();
+            self.hint = Some(tr!("Added to My words"));
             return true;
         }
         if matches!(edit.change, CandidateEdit::Forget(_)) {

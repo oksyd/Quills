@@ -96,17 +96,22 @@ pub enum PrefAction {
 pub enum Dict {
     /// List installed dictionaries and their status
     List,
-    /// Preview a UTF-8 TSV import or save the valid entries with --apply
+    /// Preview Quills or Rime entries, or save valid entries with --apply
     Import {
         file: PathBuf,
+        /// Read Quills JSON Lines or a Rime custom phrase table
+        #[arg(long)]
+        phrases: bool,
         #[arg(long)]
         apply: bool,
         #[arg(long)]
         overwrite: bool,
     },
-    /// Export personal words to a UTF-8 TSV file
+    /// Export personal words to UTF-8 TSV or phrases to JSON Lines
     Export {
         file: PathBuf,
+        #[arg(long)]
+        phrases: bool,
         #[arg(long)]
         overwrite: bool,
     },
@@ -174,15 +179,13 @@ impl Dict {
                 file,
                 apply,
                 overwrite,
-            } => Request::Import {
-                file: absolute(file)?,
-                apply,
+                phrases,
+            } => Request::import(absolute(file)?, apply, overwrite, phrases),
+            Self::Export {
+                file,
                 overwrite,
-            },
-            Self::Export { file, overwrite } => Request::Export {
-                file: absolute(file)?,
-                overwrite,
-            },
+                phrases,
+            } => Request::export(absolute(file)?, overwrite, phrases),
             Self::Search { query } => Request::Search {
                 query,
                 section: None,
@@ -324,11 +327,17 @@ pub async fn run(command: Command, paths: AppPaths) -> Result<()> {
     let search = matches!(req, Request::Search { .. });
     let show_body = !matches!(
         req,
-        Request::List | Request::Status | Request::Restore { .. }
+        Request::List
+            | Request::Status
+            | Request::Restore { .. }
+            | Request::Import { .. }
+            | Request::ImportPhrases { .. }
     );
     let preview = matches!(
         req,
-        Request::Restore { apply: false, .. } | Request::Import { apply: false, .. }
+        Request::Restore { apply: false, .. }
+            | Request::Import { apply: false, .. }
+            | Request::ImportPhrases { apply: false, .. }
     );
     let result = platform::request(&paths, req).await?;
     let suffix = if preview {

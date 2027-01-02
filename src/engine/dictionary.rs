@@ -345,6 +345,74 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// Suggest complete readings for the personal word editor. Scan the compact
+/// installed table on demand, without adding a reverse index to the engine.
+pub(crate) fn readings(path: &Path, word: &str) -> Result<Vec<String>> {
+    if word.is_empty() || word.len() > 256 || !word.chars().all(pinyin::is_han) {
+        return Ok(vec![]);
+    }
+    let table = Table::open(path, LEXICON)?;
+    let mut parts = HashMap::<&str, Vec<(&str, u32)>>::new();
+    for i in 0..table.count {
+        let entry = Entry::read(table.get(i)).context(tr!("Invalid dictionary record"))?;
+        for text in [entry.text, entry.traditional] {
+            if !text.is_empty()
+                && text.len() <= word.len()
+                && word.contains(text)
+                && text.chars().count() == entry.py.split(' ').count()
+            {
+                parts
+                    .entry(text)
+                    .or_default()
+                    .push((entry.py, entry.weight));
+            }
+        }
+    }
+    // Prefer a whole word over a chain of characters, then use frequency.
+    // Bound each prefix so a long string of polyphones cannot grow exponentially.
+    let mut paths = vec![Vec::new(); word.len() + 1];
+    paths[0].push((0usize, 0i64, String::new()));
+    for (offset, ch) in word.char_indices() {
+        let end = offset + ch.len_utf8();
+        let mut next = Vec::new();
+        for (start, _) in word[..end].char_indices() {
+            let Some(entries) = parts.get(&word[start..end]) else {
+                continue;
+            };
+            for (count, score, head) in &paths[start] {
+                for &(py, weight) in entries {
+                    let reading = if head.is_empty() {
+                        py.to_owned()
+                    } else {
+                        format!("{head} {py}")
+                    };
+                    if reading.len() <= 128 {
+                        next.push((count + 1, score - i64::from(weight), reading));
+                    }
+                }
+            }
+        }
+        next.sort_unstable();
+        for item in next {
+            if paths[end].first().is_some_and(|top| top.0 < item.0) {
+                break;
+            }
+            if !paths[end].iter().any(|v| v.2 == item.2) {
+                paths[end].push(item);
+                if paths[end].len() == 4 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(paths
+        .pop()
+        .unwrap()
+        .into_iter()
+        .map(|(_, _, py)| py)
+        .collect())
+}
+
 pub const MAX_COMPLETION: usize = 12;
 
 /// The first bytes are sufficient to seek by any supported prefix.
@@ -913,6 +981,25 @@ pub(super) fn long_class_key(chars: [char; 4]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_readings_are_local_phrase_first_and_preserve_polyphones() -> Result<()> {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/dictionaries/base.qd");
+        let alternatives = readings(&file, "行")?;
+        for expected in ["xing", "hang"] {
+            assert!(
+                alternatives.iter().any(|s| s == expected),
+                "{alternatives:?}"
+            );
+        }
+        for word in ["银行", "銀行"] {
+            assert_eq!(readings(&file, word)?, ["yin hang"]);
+        }
+        assert!(readings(&file, "Quills")?.is_empty());
+        assert!(readings(&file, "羽毛2")?.is_empty());
+        assert!(readings(&file, &"行".repeat(100))?.is_empty());
+        Ok(())
+    }
 
     fn load(bytes: Vec<u8>) -> Result<LanguageModel> {
         LanguageModel::index(Table::verify(Data::Owned(bytes), MODEL)?)

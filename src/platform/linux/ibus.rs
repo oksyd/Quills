@@ -1,12 +1,13 @@
 //! IBus uses a private D-Bus connection and dynamically typed serializables.
 //! No protocol objects or user text are exported on the management bus.
 use crate::{
-    config::Mode,
+    config::{Mode, valid_app_id},
     engine::{
         Snapshot,
         session::{Action, EditResult, Key, PendingEdit, Preedit, Session},
     },
     service::Service,
+    storage::Request,
 };
 use anyhow::Result;
 use futures_util::StreamExt;
@@ -20,6 +21,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::Mutex, time::Instant};
+use unicode_segmentation::UnicodeSegmentation;
 use zbus::{
     OwnedObjectPath, Variant,
     object_server::{ObjectServer, SignalEmitter},
@@ -75,14 +77,46 @@ fn fitting_bytes(chars: impl Iterator<Item = char>, mut remaining: usize) -> usi
 // A URL or path can overflow even a vertical popup. Keep both ends of
 // the label visible without changing the candidate used for insertion.
 fn panel_label(mut label: String) -> String {
+    fn half<'a>(graphemes: impl Iterator<Item = &'a str>) -> usize {
+        let mut width = 0;
+        let mut bytes = 0;
+        for g in graphemes {
+            width += if g.is_ascii() { 1 } else { 2 };
+            if width > PREVIEW_CELLS / 2 {
+                break;
+            }
+            bytes += g.len();
+        }
+        bytes
+    }
     if label.len() > PREVIEW_CELLS {
-        let left = fitting_bytes(label.chars(), PREVIEW_CELLS / 2);
-        let right = label.len() - fitting_bytes(label.chars().rev(), PREVIEW_CELLS / 2);
+        let left = half(label.graphemes(true));
+        let right = label.len() - half(label.graphemes(true).rev());
         if left < right {
             label.replace_range(left..right, "…");
         }
     }
     label
+}
+
+fn panel_hint(s: &Session) -> Option<String> {
+    if let Some(menu) = &s.menu {
+        return Some(panel_label(menu.title(s)));
+    }
+    if !s.composing() {
+        return None;
+    }
+    // Page numbers belong to the pager. Adding an auxiliary row on page
+    // two moves the whole popup when Shell places it above the caret.
+    let mut hint = s.candidate_hint();
+    if s.private() {
+        let private = tr!("Private mode");
+        hint = Some(match hint {
+            Some(detail) => format!("{private} · {detail}"),
+            None => private.into(),
+        });
+    }
+    hint.map(panel_label)
 }
 
 // Some single-line editors report an off-screen caret for long preedit
@@ -164,30 +198,64 @@ fn table(size: usize, cursor: usize, orientation: i32, candidates: Vec<Value>) -
 fn property_list(props: Vec<Value>) -> Value {
     Variant::from(("IBusPropList", Attachments::new(), props))
 }
-fn properties(session: &Session) -> (Value, Value) {
+fn app_modes() -> [(&'static str, &'static str, Option<Mode>); 4] {
+    [
+        ("app.auto", tr!("Use defaults"), None),
+        ("app.chinese", tr!("Chinese"), Some(Mode::Chinese)),
+        ("app.english", tr!("English"), Some(Mode::English)),
+        ("app.bypass", tr!("Pass through"), Some(Mode::Bypass)),
+    ]
+}
+
+fn editable_app(session: &Session, writable: bool) -> Option<&str> {
+    session.app.as_deref().filter(|id| {
+        writable && session.can_switch_mode() && !session.private() && valid_app_id(id)
+    })
+}
+
+fn learning_app(session: &Session, writable: bool) -> Option<&str> {
+    editable_app(session, writable)
+        .filter(|_| session.config().learning && session.input_enabled() && !session.no_learning)
+}
+
+fn properties(session: &Session, writable: bool) -> (Value, Vec<Value>) {
     let enabled = session.input_enabled();
-    let property = |key: &'static str, title: &str, active: bool, symbol: &str| {
-        Variant::from((
-            "IBusProperty",
-            Attachments::new(),
-            key,
-            u32::from(key != "settings"),
-            text(title),
-            "",
-            text(title),
-            key != INPUT_MODE || session.can_switch_mode(),
-            true,
-            u32::from(active),
-            property_list(vec![]),
-            text(symbol),
-        ))
-    };
+    let app = editable_app(session, writable);
+    let learning = learning_app(session, writable);
+    let property =
+        |key: &'static str, title: &str, active: bool, symbol: &str, children: Vec<Value>| {
+            let kind = match key {
+                "settings" => 0u32,
+                "app" => 3,                        // IBUS_PROP_TYPE_MENU
+                _ if key.starts_with("app.") => 2, // IBUS_PROP_TYPE_RADIO
+                _ => 1,
+            };
+            Variant::from((
+                "IBusProperty",
+                Attachments::new(),
+                key,
+                kind,
+                text(title),
+                "",
+                text(title),
+                key != INPUT_MODE || session.can_switch_mode(),
+                match key {
+                    "app" => app.is_some(),
+                    "pause_learning" => learning.is_some(),
+                    _ => true,
+                },
+                u32::from(active),
+                property_list(children),
+                text(symbol),
+            ))
+        };
     let chinese = enabled && session.mode == Mode::Chinese;
     let mode = property(
         INPUT_MODE,
         tr!("Chinese"),
         chinese,
         if chinese { "翎" } else { "英" },
+        vec![],
     );
     let mut props = vec![mode.clone()];
     for (key, title, active) in [
@@ -203,11 +271,44 @@ fn properties(session: &Session) -> (Value, Value) {
         ),
         ("full_width", tr!("Full width"), session.full_width),
         ("privacy", tr!("Private mode"), session.privacy_enabled()),
-        ("settings", tr!("Quills Settings"), false),
     ] {
-        props.push(property(key, title, active, title));
+        props.push(property(key, title, active, title, vec![]));
     }
-    (property_list(props), mode)
+    let title = learning
+        .map(|id| {
+            tf!(
+                "Pause learning in {} until Quills restarts",
+                crate::i18n::excerpt(id, 24)
+            )
+        })
+        .unwrap_or_default();
+    let pause = property(
+        "pause_learning",
+        &title,
+        learning.is_some() && session.learning_paused,
+        "",
+        vec![],
+    );
+    props.push(pause.clone());
+    let current = app
+        .and_then(|id| session.config().apps.get(id))
+        .and_then(|rule| rule.mode);
+    let choices: Vec<_> = app_modes()
+        .into_iter()
+        .map(|(key, label, value)| property(key, label, current == value, label, vec![]))
+        .collect();
+    let title = app
+        .map(|id| panel_label(tf!("Default mode for {}", id)))
+        .unwrap_or_default();
+    let submenu = property("app", &title, false, "", choices.clone());
+    props.push(submenu.clone());
+    let settings = tr!("Quills Settings");
+    props.push(property("settings", settings, false, settings, vec![]));
+    let mut updates = vec![mode, pause, submenu];
+    if app.is_some() {
+        updates.extend(choices);
+    }
+    (property_list(props), updates)
 }
 
 fn app_id(client: &str) -> Option<String> {
@@ -215,11 +316,7 @@ fn app_id(client: &str) -> Option<String> {
     if !matches!(
         host,
         "gtk" | "gtk2" | "gtk3" | "gtk4" | "qt" | "qt5" | "qt6" | "wayland" | "application"
-    ) || id.is_empty()
-        || id.len() > 200
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    ) || !valid_app_id(id)
     {
         return None;
     }
@@ -284,6 +381,11 @@ struct Context {
 }
 
 impl Context {
+    fn sync_learning(&mut self) {
+        let paused = self.service.learning_paused(self.session.app.as_deref());
+        self.session.pause_learning(paused);
+    }
+
     fn accepts_surrounding(&self) -> bool {
         !matches!(self.focus, Focus::Idle) && self.caps & 32 != 0 && self.session.accepts_context()
     }
@@ -339,8 +441,8 @@ impl Context {
         }
         // Show the incoming surface before hiding the outgoing one. Shell
         // closes the popup when both the lookup and the hint are hidden.
-        let title = s.menu.as_ref().map(|menu| panel_label(menu.title(s)));
-        let hint = title.as_deref().or(s.hint);
+        let title = panel_hint(s);
+        let hint = title.as_deref();
         if let Some(hint) = hint
             && self.auxiliary.as_deref() != Some(hint)
         {
@@ -363,11 +465,18 @@ impl Context {
         }
         Ok(())
     }
-    async fn menu(&self, e: &SignalEmitter<'_>) -> zbus::Result<()> {
-        let (menu, mode) = properties(&self.session);
+    async fn menu(&self, e: &SignalEmitter<'_>, refresh_app: bool) -> zbus::Result<()> {
+        let (menu, updates) = properties(&self.session, self.service.writable());
         e.emit(ENGINE, "RegisterProperties", &(menu,)).await?;
-        // GNOME Shell only reads the first registration after an engine switch.
-        e.emit(ENGINE, "UpdateProperty", &(mode,)).await
+        // Shell keeps the first registration. IBusProperty.update() updates
+        // the parent label and visibility but not its child radio buttons.
+        for property in updates {
+            e.emit(ENGINE, "UpdateProperty", &(property,)).await?;
+            if !refresh_app {
+                break;
+            }
+        }
+        Ok(())
     }
     async fn focus(
         &mut self,
@@ -384,7 +493,8 @@ impl Context {
             self.surrounding_requested = false;
             self.session.focus(app, remembered, &view);
         }
-        self.menu(e).await?;
+        self.sync_learning();
+        self.menu(e, true).await?;
         self.sync_surrounding(e).await?;
         self.render(e).await
     }
@@ -404,12 +514,15 @@ impl Context {
     ) -> zbus::Result<()> {
         let was_private = self.session.privacy_enabled();
         let was_enabled = self.session.can_switch_mode();
-        self.session
-            .set_content(matches!(purpose, 8 | 9), hints & (1 << 11) != 0);
+        // Only explicit IBusInputPurpose values qualify. Free-form, name
+        // and terminal fields still follow the user's chosen mode.
+        let direct = matches!(purpose, 2..=6 | 8 | 9 | 11..=13);
+        let private = matches!(purpose, 8 | 9) || hints & (1 << 11) != 0;
+        self.session.set_content(direct, private);
         if self.session.privacy_enabled() != was_private
             || self.session.can_switch_mode() != was_enabled
         {
-            self.menu(e).await?;
+            self.menu(e, true).await?;
         }
         self.sync_surrounding(e).await?;
         self.render(e).await
@@ -563,20 +676,43 @@ impl Engine {
         let old_mode = ctx.session.mode;
         let was_private = ctx.session.private();
         ctx.session.read_only = !ctx.service.writable();
+        ctx.sync_learning();
         let action = event(&mut ctx.session, now, &snap);
+        if (action.commit.is_some() || action.mode_changed && old_mode != ctx.session.mode)
+            && !was_private
+            && !ctx.session.private()
+            && !ctx.session.no_learning
+            && !ctx.session.learning_paused
+            && let Some(id) = &ctx.session.app
+        {
+            ctx.service.note_app(id);
+        }
         if let Some(edit) = action.edit {
             self.save_edit(&ctx.service, edit, snap.personal.generation, now / 1000, e);
         }
         if let Some(commit) = action.commit {
             e.emit(ENGINE, "CommitText", &(text(&commit),)).await?;
-            ctx.service
-                .learn(action.learned, now / 1000, snap.personal.generation);
-        }
-        if action.mode_changed {
-            if old_mode != ctx.session.mode && !was_private {
-                ctx.remember();
+            if !action.learned.is_empty()
+                && !ctx.service.learning_paused(ctx.session.app.as_deref())
+            {
+                ctx.service
+                    .learn(action.learned, now / 1000, snap.personal.generation);
             }
-            ctx.menu(e).await?;
+        }
+        if action.mode_changed && old_mode != ctx.session.mode && !was_private {
+            ctx.remember();
+        }
+        if previous && !ctx.session.composing() {
+            // An app rule changed during conversion. Apply it only after
+            // the current text has been committed or cancelled.
+            ctx.session.update(&snap);
+        }
+        if action.mode_changed || old_mode != ctx.session.mode {
+            ctx.menu(
+                e,
+                !action.mode_changed || was_private != ctx.session.private(),
+            )
+            .await?;
         }
         ctx.sync_surrounding(e).await?;
         if !previous
@@ -598,6 +734,11 @@ impl Engine {
 
 fn translate(key: u32, state: u32) -> Option<(Key, u8)> {
     let release = state & (1 << 30) != 0;
+    // The lock mask follows the keyboard across focus changes. Uppercase
+    // letters typed with Shift alone still belong to mixed Pinyin input.
+    if key == 0xffe5 || state & 2 != 0 {
+        return (!release).then_some((Key::CapsLock, 0));
+    }
     let mods = (state & 1) as u8
         | (((state >> 2) & 1) as u8) << 1
         | (((state >> 3) & 1) as u8) << 2
@@ -637,7 +778,7 @@ fn translate(key: u32, state: u32) -> Option<(Key, u8)> {
     Some((key, mods))
 }
 
-#[zbus::interface(name = "org.freedesktop.IBus.Engine", spawn = false)]
+#[zbus::interface(name = "org.freedesktop.IBus.Engine")]
 impl Engine {
     async fn process_key_event(
         &self,
@@ -696,7 +837,7 @@ impl Engine {
         Ok(ctx.render(&e).await?)
     }
     async fn enable(&self, #[zbus(signal_emitter)] e: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
-        Ok(self.0.lock().await.menu(&e).await?)
+        Ok(self.0.lock().await.menu(&e, true).await?)
     }
     async fn disable(&self, #[zbus(signal_emitter)] e: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
         self.focus_out(e).await
@@ -810,10 +951,44 @@ impl Engine {
     async fn property_activate(
         &self,
         name: &str,
-        _state: u32,
+        state: u32,
         #[zbus(signal_emitter)] e: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        if name == "settings" {
+        if name == "pause_learning" {
+            let mut ctx = self.0.lock().await;
+            if state <= 1
+                && let Some(app) = learning_app(&ctx.session, ctx.service.writable())
+            {
+                ctx.service.pause_learning(app, state == 1);
+                ctx.sync_learning();
+            }
+        } else if let Some((_, _, mode)) = app_modes().into_iter().find(|(key, _, _)| *key == name)
+        {
+            // GNOME also sends UNCHECKED for each sibling. Only the checked
+            // option is a request. Capture the current app before yielding.
+            if state != 1 {
+                return Ok(());
+            }
+            let ctx = self.0.lock().await;
+            if let Some(app) = editable_app(&ctx.session, ctx.service.writable()) {
+                let result = ctx
+                    .service
+                    .queue_request(Request::SetAppMode {
+                        app: app.to_owned(),
+                        mode,
+                    })
+                    .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
+                let context = Arc::downgrade(&self.0);
+                let emitter = e.to_owned();
+                tokio::spawn(async move {
+                    if !matches!(result.await, Ok(Ok(_)))
+                        && let Some(ctx) = context.upgrade()
+                    {
+                        let _ = ctx.lock().await.menu(&emitter, true).await;
+                    }
+                });
+            }
+        } else if name == "settings" {
             tokio::spawn(async {
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = tokio::process::Command::new(exe)
@@ -848,6 +1023,10 @@ async fn connect(service: &Service) -> Result<()> {
     // peer dispatch on the IBus socket and perform the two bus calls here.
     let bus = zbus::connection::Builder::ibus()
         .p2p()
+        // IBus can send successive ContentType updates without waiting for
+        // replies. Order Properties.Set with engine methods so an old field
+        // cannot override a private one or race its first key.
+        .serve_calls_sequentially(true)
         .serve_at(FACTORY, factory)
         .build()
         .await?;
@@ -875,13 +1054,14 @@ async fn connect(service: &Service) -> Result<()> {
                         let mut ctx=s.lock().await;
                         let old=ctx.session.version;
                         ctx.session.update(&service.view());
+                        ctx.sync_learning();
                         if !matches!(ctx.focus, Focus::Idle) {
                             let emitter=SignalEmitter::new(&bus,path.as_str())?;
                             ctx.sync_surrounding(&emitter).await?;
                             if old!=ctx.session.version {
                                 ctx.render(&emitter).await?;
                             }
-                            ctx.menu(&emitter).await?;
+                            ctx.menu(&emitter, true).await?;
                         }
                     }
                 }
@@ -1010,6 +1190,89 @@ mod tests {
     }
 
     #[test]
+    fn paging_keeps_the_auxiliary_row_stable_and_private_fields_hide_it() {
+        let view = crate::engine::fixture();
+        let mut s = Session::new(&view);
+        for c in "ni".chars() {
+            s.handle(Key::Char(c), 0, 0, &view);
+        }
+        assert_eq!(panel_hint(&s), None);
+        s.handle(Key::PanelPageDown, 0, 0, &view);
+        assert_eq!(s.page(), 1);
+        assert_eq!(panel_hint(&s), None);
+        s.set_content(false, true);
+        assert!(panel_hint(&s).is_none());
+        for c in "ni".chars() {
+            s.handle(Key::Char(c), 0, 0, &view);
+        }
+        assert_eq!(panel_hint(&s).as_deref(), Some(tr!("Private mode")));
+        s.set_content(true, true);
+        assert!(panel_hint(&s).is_none());
+    }
+
+    #[test]
+    fn reading_a_long_multiline_phrase_preserves_the_original_text() {
+        let side = "a".repeat(38);
+        let long = format!("{side}👩‍💻{}e\u{301}{side}", "字".repeat(40));
+        assert_eq!(panel_label(long), format!("{side}👩‍💻…e\u{301}{side}"));
+        let view = crate::engine::fixture();
+        let mut s = Session::new(&view);
+        for c in "ni".chars() {
+            s.handle(Key::Char(c), 0, 0, &view);
+        }
+        let phrase = format!("{}👩‍💻\r\n{}\n好", "a".repeat(39), "嗯".repeat(26));
+        s.candidates[0].text.clone_from(&phrase);
+        let label = s.candidates[0].label(false);
+        assert_eq!(label.matches('↵').count(), 2);
+        assert!(!label.contains(['\r', '\n']));
+        for exit in [Key::Escape, Key::Space] {
+            for key in [Key::Menu(None), Key::Enter] {
+                let action = s.handle(key, 0, 0, &view);
+                assert!(action.commit.is_none() && action.learned.is_empty());
+                if key == Key::Menu(None) {
+                    let title = panel_hint(&s).unwrap();
+                    assert!(title.starts_with(&format!("{}…", "a".repeat(20))));
+                    assert!(!title.contains(['\n', '\r']));
+                }
+            }
+            let mut shown = String::new();
+            for page in 0..3 {
+                let chunk = s.menu.as_ref().unwrap().labels().next().unwrap();
+                if page == 1 {
+                    assert!(chunk.starts_with("👩‍💻"));
+                }
+                shown.push_str(&chunk);
+                s.handle(Key::Right, 0, 0, &view);
+            }
+            assert_eq!(shown, label);
+            let result = s.handle(exit, 0, 0, &view);
+            if exit == Key::Escape {
+                assert!(result.commit.is_none() && s.composing() && s.menu.is_none());
+                assert_eq!(s.highlight, 0);
+            } else {
+                assert_eq!(result.commit.as_deref(), Some(phrase.as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn app_rules_require_an_identified_writable_nonprivate_context() {
+        let view = crate::engine::fixture();
+        let mut session = Session::new(&view);
+        assert!(editable_app(&session, true).is_none());
+        session.focus(app_id("gtk4:org.quills.Editor"), None, &view);
+        assert_eq!(editable_app(&session, true), Some("org.quills.Editor"));
+        assert!(editable_app(&session, false).is_none());
+        for (direct, private) in [(true, false), (false, true), (true, true)] {
+            session.set_content(direct, private);
+            assert!(editable_app(&session, true).is_none());
+        }
+        session.set_content(false, false);
+        session.blur();
+        assert!(editable_app(&session, true).is_none());
+    }
+
+    #[test]
     fn signatures() {
         let s = Session::new(&crate::engine::fixture());
         assert_eq!(text("你好").value_signature().to_string(), "(sa{sv}sv)");
@@ -1017,8 +1280,11 @@ mod tests {
             lookup(&s).value_signature().to_string(),
             "(sa{sv}uubbiavav)"
         );
-        let (menu, mode) = properties(&s);
+        let (menu, updates) = properties(&s, true);
         assert_eq!(menu.value_signature().to_string(), "(sa{sv}av)");
-        assert_eq!(mode.value_signature().to_string(), "(sa{sv}suvsvbbuvv)");
+        assert_eq!(
+            updates[0].value_signature().to_string(),
+            "(sa{sv}suvsvbbuvv)"
+        );
     }
 }

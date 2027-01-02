@@ -104,7 +104,7 @@ component Recorder inherits Rectangle {
     in property <string> title;
     in property <string> binding;
     callback capture(string, int);
-    private property <bool> recording;
+    private property <bool> recording: keys.has-focus && Keyboard.recording;
     private property <bool> shift-only;
     accessible-role: button;
     accessible-label: title;
@@ -118,7 +118,7 @@ component Recorder inherits Rectangle {
     background: root.recording ? State.primary : hit.has-hover ? State.soft : State.surface;
     function begin() {
         keys.focus();
-        root.recording = !root.recording;
+        Keyboard.recording = !root.recording;
         root.shift-only = false;
     }
     value := Text {
@@ -129,7 +129,7 @@ component Recorder inherits Rectangle {
         accessible-role: none;
     }
     keys := FocusScope {
-        focus-lost(reason) => { root.recording = false; root.shift-only = false; }
+        focus-lost(reason) => { Keyboard.recording = false; root.shift-only = false; }
         key-pressed(e) => {
             if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
             if e.repeat { return accept; }
@@ -141,7 +141,7 @@ component Recorder inherits Rectangle {
                 return reject;
             }
             if e.text == Key.Escape {
-                root.recording = false;
+                Keyboard.recording = false;
                 return accept;
             }
             root.shift-only = (e.text == Key.Shift || e.text == Key.ShiftR)
@@ -149,7 +149,7 @@ component Recorder inherits Rectangle {
             if e.text == Key.Shift || e.text == Key.ShiftR || e.text == Key.Control ||
                 e.text == Key.ControlR || e.text == Key.Alt || e.text == Key.AltGr ||
                 e.text == Key.Meta || e.text == Key.MetaR { return accept; }
-            root.recording = false;
+            Keyboard.recording = false;
             if e.text == Key.Backspace || e.text == Key.Delete {
                 root.capture("Off", 0);
             } else {
@@ -160,7 +160,7 @@ component Recorder inherits Rectangle {
         }
         key-released(e) => {
             if root.recording && root.shift-only && (e.text == Key.Shift || e.text == Key.ShiftR) {
-                root.recording = false;
+                Keyboard.recording = false;
                 root.capture(e.text, 0);
                 return accept;
             }

@@ -3,6 +3,7 @@
 use super::{Action, Candidate, Conversion, Key, Kind, Session};
 use crate::engine::{
     decoder::{Decoder, last_two},
+    learning::word_key,
     pinyin::{double, is_han},
     ranking::Ranker,
 };
@@ -13,6 +14,13 @@ pub(super) struct Revision {
     highlight: usize,
     words: Vec<Candidate>,
     index: usize,
+    spelling: Option<Spelling>,
+}
+
+#[derive(Default)]
+struct Spelling {
+    code: String,
+    cursor: usize,
 }
 
 impl Revision {
@@ -28,10 +36,12 @@ impl Revision {
         phrase
     }
 
-    pub(super) fn preview(&self, text: &mut String, current: &Candidate) {
+    pub(super) fn preview(&self, text: &mut String, current: Option<&Candidate>) {
         for (i, word) in self.words.iter().enumerate() {
             text.push_str(if i == self.index {
-                &current.text
+                self.spelling
+                    .as_ref()
+                    .map_or_else(|| current.map_or(&word.text, |c| &c.text), |s| &s.code)
             } else {
                 &word.text
             });
@@ -44,7 +54,39 @@ impl Revision {
                 .iter()
                 .map(|w| w.text.chars().count())
                 .sum::<usize>();
-        start..start + self.words[self.index].text.chars().count()
+        let active = self
+            .spelling
+            .as_ref()
+            .map_or(&self.words[self.index].text, |s| &s.code);
+        start..start + active.chars().count()
+    }
+
+    pub(super) fn caret(&self, range: Range<usize>) -> usize {
+        self.spelling
+            .as_ref()
+            .map_or(range.end, |s| range.start + s.cursor)
+    }
+
+    // Keep both the displayed and dictionary forms when splitting traditional text.
+    fn split(&mut self, from_end: bool) {
+        let word = &self.words[self.index];
+        let key = word.preference_key().unwrap();
+        let (text, reading) = key.split_once('\t').unwrap();
+        let characters = word
+            .text
+            .chars()
+            .zip(text.chars().zip(reading.split(' ')))
+            .map(|(shown, (han, py))| Candidate {
+                text: shown.to_string(),
+                keys: vec![word_key(&han.to_string(), py).into()],
+                ..word.clone()
+            })
+            .collect::<Vec<_>>();
+        let count = characters.len();
+        self.words.splice(self.index..=self.index, characters);
+        if from_end {
+            self.index += count - 1;
+        }
     }
 }
 
@@ -56,19 +98,12 @@ impl Session {
         if self.conversion != Conversion::Pinyin
             || self.saving.is_some()
             || c.end != self.input.len()
-            || c.keys.len() < 2
+            || c.text.chars().nth(1).is_none()
             || !c.text.chars().all(is_han)
         {
             return false;
         }
-        // The displayed traditional spelling can differ from dictionary
-        // keys. Only split at known, one-syllable-per-character boundaries.
-        let size = c.keys.iter().try_fold(0, |len, key| {
-            let (text, py) = key.split_once('\t')?;
-            let n = text.chars().count();
-            (text.chars().all(is_han) && n == py.split(' ').count()).then_some(len + n)
-        });
-        size == Some(c.text.chars().count())
+        c.has_character_readings()
     }
 
     pub(super) fn start_revision(&mut self, target: usize, now: u64) {
@@ -116,8 +151,28 @@ impl Session {
             highlight: self.highlight,
             words,
             index,
+            spelling: None,
         });
         self.revision_choices(now);
+    }
+
+    fn revision_decode(&self, code: &str, now: u64) -> Vec<Candidate> {
+        let edit = self.revision.as_ref().unwrap();
+        let mut prefix = if self.locked.is_empty() {
+            self.context.clone()
+        } else {
+            self.selected()
+        };
+        for word in &edit.words[..edit.index] {
+            prefix.push_str(&word.text);
+        }
+        Decoder::default().decode(
+            code,
+            &prefix,
+            &self.conversion_snapshot(),
+            self.private(),
+            now,
+        )
     }
 
     fn revision_choices(&mut self, now: u64) {
@@ -129,16 +184,7 @@ impl Session {
             .split(' ')
             .map(|s| double(s, self.config()))
             .collect::<String>();
-        let mut left = if self.locked.is_empty() {
-            self.context.clone()
-        } else {
-            self.selected()
-        };
-        for w in &edit.words[..edit.index] {
-            left.push_str(&w.text);
-        }
-        let snap = self.conversion_snapshot();
-        let mut choices = Decoder::default().decode(&code, &left, &snap, self.private(), now);
+        let mut choices = self.revision_decode(&code, now);
         choices.retain(|c| {
             c.kind == Kind::Exact
                 && c.end == code.len()
@@ -149,6 +195,7 @@ impl Session {
                     .is_some_and(|key| key.split_once('\t').is_some_and(|(_, p)| p == py))
         });
         if let Some(next) = edit.words.get(edit.index + 1) {
+            let snap = &self.snapshot;
             let rank = Ranker {
                 config: &snap.config,
                 model: &snap.resources.as_ref().unwrap().model,
@@ -164,9 +211,82 @@ impl Session {
         choices.insert(0, word.clone());
         self.candidates = choices;
         self.highlight = 0;
-        self.hint = Some(tr!(
-            "← → word · ↑ ↓ preview · Space to insert · Esc to go back"
-        ));
+        self.hint = Some(if word.text.chars().nth(1).is_some() {
+            tr!("Shift+← / → split · Shift+Backspace retype · Esc back")
+        } else {
+            tr!("← → word · ↑ ↓ preview · Space to insert · Esc to go back")
+        });
+    }
+
+    fn respell(&mut self, now: u64) {
+        let edit = self.revision.as_ref().unwrap();
+        let code = &edit.spelling.as_ref().unwrap().code;
+        let mut choices = if code.is_empty() {
+            Vec::new()
+        } else {
+            self.revision_decode(code, now)
+        };
+        choices.retain(|c| {
+            c.end == code.len()
+                && c.text.chars().all(is_han)
+                && c.has_character_readings()
+                && !matches!(c.kind, Kind::Completion | Kind::Literal)
+        });
+        self.candidates = choices;
+        self.highlight = 0;
+        self.hint = Some(if self.candidates.is_empty() {
+            tr!("Retype this word · ' separates syllables · Esc back")
+        } else {
+            tr!("Shift+← / → keep and move · Space to insert · Esc back")
+        });
+    }
+
+    fn spelling_key(&mut self, key: Key, now: u64) -> Option<Action> {
+        let edit = self.revision.as_mut().unwrap();
+        let Spelling { code, cursor } = edit.spelling.as_mut().unwrap();
+        match key {
+            Key::Char(c)
+                if c.is_ascii_alphabetic()
+                    || c == '\''
+                    || (c == ';' && self.snapshot.config.scheme.uses_semicolon()) =>
+            {
+                if code.len() >= 128 {
+                    self.hint = Some(tr!("Confirm the current input first"));
+                    return Some(Action::consumed());
+                }
+                code.insert(*cursor, c.to_ascii_lowercase());
+                *cursor += 1;
+            }
+            Key::Backspace if *cursor > 0 => {
+                *cursor -= 1;
+                code.remove(*cursor);
+            }
+            Key::Delete if *cursor < code.len() => {
+                code.remove(*cursor);
+            }
+            Key::Home | Key::End | Key::Left | Key::Right | Key::Delete => {
+                *cursor = match key {
+                    Key::Home => 0,
+                    Key::End => code.len(),
+                    Key::Left => cursor.saturating_sub(1),
+                    Key::Right => (*cursor + 1).min(code.len()),
+                    _ => *cursor,
+                };
+                return Some(Action::consumed());
+            }
+            Key::Backspace if !code.is_empty() => return Some(Action::consumed()),
+            Key::Escape | Key::Backspace | Key::Menu(_) => {
+                edit.spelling = None;
+                self.revision_choices(now);
+                return Some(Action::consumed());
+            }
+            Key::Char('1'..='9') | Key::Space if self.candidates.is_empty() => {
+                return Some(Action::consumed());
+            }
+            _ => return None,
+        }
+        self.respell(now);
+        Some(Action::consumed())
     }
 
     pub(super) fn revision_key(&mut self, key: Key, mods: u8, now: u64) -> Option<Action> {
@@ -177,6 +297,54 @@ impl Session {
                 return Some(Action::consumed());
             }
             return None;
+        }
+        let edit = self.revision.as_mut().unwrap();
+        if edit.spelling.is_some() {
+            if mods == 1 && matches!(key, Key::Left | Key::Right) {
+                if let Some(choice) = self.candidates.get(self.highlight) {
+                    edit.words[edit.index] = choice.clone();
+                    edit.spelling = None;
+                    edit.index = if key == Key::Left {
+                        edit.index.saturating_sub(1)
+                    } else {
+                        (edit.index + 1).min(edit.words.len() - 1)
+                    };
+                    self.revision_choices(now);
+                }
+                return Some(Action::consumed());
+            }
+            return self.spelling_key(key, now);
+        }
+        if mods == 1 && key == Key::Backspace {
+            edit.words[edit.index] = self.candidates[self.highlight].clone();
+            edit.spelling = Some(Spelling::default());
+            self.respell(now);
+            return Some(Action::consumed());
+        }
+        if mods == 1
+            && matches!(key, Key::Left | Key::Right)
+            && self.candidates[self.highlight]
+                .text
+                .chars()
+                .nth(1)
+                .is_some()
+        {
+            edit.words[edit.index] = self.candidates[self.highlight].clone();
+            edit.split(key == Key::Left);
+            self.revision_choices(now);
+            return Some(Action::consumed());
+        }
+        // Continuing accepts only deliberate edits. Opening the
+        // editor and typing without a change still resumes the raw spelling.
+        if matches!(key, Key::Char(c) if c.is_ascii_alphabetic()) {
+            let mut preview = String::new();
+            edit.preview(&mut preview, self.candidates.get(self.highlight));
+            if preview != edit.original[edit.highlight].text || edit.highlight != 0 {
+                let edit = self.revision.take().unwrap();
+                let choice = edit.finish(self.candidates[self.highlight].clone(), self.input.len());
+                self.lock_choice(choice);
+                return None;
+            }
         }
         match key {
             Key::Left | Key::Right | Key::Home | Key::End => {

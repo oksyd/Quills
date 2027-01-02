@@ -11,7 +11,7 @@ use crate::{
     paths::{self, AppPaths},
 };
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     collections::HashMap,
     fs,
@@ -25,6 +25,7 @@ pub struct Database {
     pub conn: Connection,
     pub path: PathBuf,
     pub device: String,
+    pub(super) last_import: Option<String>,
     _guard: fs::File,
 }
 
@@ -77,11 +78,34 @@ impl Database {
             conn,
             path,
             device,
+            last_import: None,
             _guard: guard,
         })
     }
     pub fn personal(&self, cfg: &Config) -> Result<Personal> {
-        let rows = read_rows(&self.conn, "")?;
+        Self::read_personal(&self.conn, cfg)
+    }
+
+    /// Read one consistent snapshot without acquiring the writer lock, creating
+    /// a database or running migrations in the settings process.
+    pub(crate) fn practice(paths: &AppPaths, cfg: &Config) -> Result<Personal> {
+        let path = paths.database();
+        if cfg.privacy || !path.try_exists()? {
+            return Ok(Personal::default());
+        }
+        local_dir(&paths.data_dir)?;
+        let mut db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+        let tx = db.transaction()?;
+        migration::check(&tx)?;
+        Self::read_personal(&tx, cfg)
+    }
+
+    fn read_personal(conn: &Connection, cfg: &Config) -> Result<Personal> {
+        let rows = read_rows(conn, "")?;
         let entries: Vec<_> = rows
             .words
             .iter()
@@ -97,7 +121,7 @@ impl Database {
             phrases.entry(phrase.code).or_default().push(phrase.text);
         }
         let mut p = Personal {
-            generation: generation(&self.conn)?,
+            generation: generation(conn)?,
             words: Arc::new(Lexicon::personal(&entries, cfg)?),
             phrases: Arc::new(phrases),
             ..Default::default()
@@ -108,7 +132,7 @@ impl Database {
                 pref.state,
             );
         }
-        let mut stmt = self.conn.prepare("SELECT key,count,last FROM word_stats")?;
+        let mut stmt = conn.prepare("SELECT key,count,last FROM word_stats")?;
         for row in stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -195,26 +219,28 @@ impl Database {
                 file,
                 apply,
                 overwrite,
-            } => self.import(&file, apply, overwrite),
-            Request::Export { file, overwrite } => {
-                ensure!(
-                    file != self.path && !file.starts_with(paths::parent(&self.path)),
-                    "{}",
-                    tr!("Choose an export location outside the data directory")
-                );
-                let mut text = String::new();
-                let words = read_rows(&self.conn, "")?.words;
-                for w in &words {
-                    text.push_str(&format!("{}\t{}\t{}\t{}\n", w.text, w.py, w.weight, w.note));
-                }
-                paths::atomic_write(&file, text.as_bytes(), overwrite)?;
-                Ok(Reply::message(tf!("Entries exported: {}", words.len())))
-            }
+            } => self.import(&file, apply, overwrite, false),
+            Request::ImportPhrases {
+                file,
+                apply,
+                overwrite,
+            } => self.import(&file, apply, overwrite, true),
+            Request::UndoImport { token } => self.undo_import(&token),
+            Request::Export { file, overwrite } => self.export(&file, overwrite, false),
+            Request::ExportPhrases { file, overwrite } => self.export(&file, overwrite, true),
             Request::Backup { file, scope } => {
                 backup::snapshot(&self.conn, &file, scope)?;
                 Ok(Reply::message(tr!("Consistent backup created")))
             }
-            Request::Restore { file, apply } => backup::restore(self, &file, apply, cfg),
+            Request::Restore { file, apply } => {
+                let reply = backup::restore(self, &file, apply, cfg)?;
+                if apply {
+                    self.last_import = None;
+                    self.conn
+                        .execute_batch("DROP TABLE IF EXISTS temp.import_undo")?;
+                }
+                Ok(reply)
+            }
             Request::SyncPlan(changes) => {
                 ensure!(cfg.sync.enabled, "{}", tr!("Sync is disabled"));
                 Reply::with(
@@ -231,6 +257,12 @@ impl Database {
                     .conn
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let device = &self.device;
+                let clears_words = matches!(
+                    request,
+                    Request::Clear {
+                        scope: Scope::All | Scope::Words
+                    }
+                );
                 let result = match request {
                     Request::Save(mut record) => {
                         if let Err(error) = store(&tx, device, &mut record) {
@@ -255,8 +287,15 @@ impl Database {
                         replicas::local(&tx, device, id, None)?;
                         Reply::message(tr!("Deleted"))
                     }
+                    Request::MovePhrase { id, neighbor, up } => {
+                        move_phrase(&tx, device, &id, &neighbor, up)?;
+                        Reply::message(tr!("Saved"))
+                    }
                     Request::Clear { scope } => {
                         clear(&tx, device, scope)?;
+                        if clears_words {
+                            tx.execute_batch("DROP TABLE IF EXISTS temp.import_undo")?;
+                        }
                         Reply::message(tr!(
                             "Selected local data cleared. Existing backups are unchanged"
                         ))
@@ -273,86 +312,12 @@ impl Database {
                     _ => bail!("{}", tr!("Unsupported database command")),
                 };
                 tx.commit()?;
+                if clears_words {
+                    self.last_import = None;
+                }
                 Ok(result)
             }
         }
-    }
-
-    fn import(&mut self, file: &Path, apply: bool, overwrite: bool) -> Result<Reply> {
-        ensure!(
-            file.metadata()?.len() <= 32 << 20,
-            "{}",
-            tr!("Import file exceeds 32 MiB")
-        );
-        let text = fs::read_to_string(file).context(tr!("Expected a UTF-8 TSV file"))?;
-        let mut seen: HashMap<_, _> = read_rows(&self.conn, "")?
-            .words
-            .into_iter()
-            .map(|w| ((w.text.clone(), w.py.clone()), w))
-            .collect();
-        let mut writes = vec![];
-        let (mut added, mut duplicate, mut conflict) = (0, 0, 0);
-        let mut invalid = vec![];
-        for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let fields: Vec<_> = line.split('\t').collect();
-            let word = match fields.as_slice() {
-                [text, py, weight, note] => weight.parse::<u32>().ok().map(|weight| Word {
-                    id: String::new(),
-                    text: (*text).to_owned(),
-                    py: (*py).to_owned(),
-                    weight,
-                    note: (*note).to_owned(),
-                }),
-                _ => None,
-            };
-            let Some(mut word) = word else {
-                invalid.push(i + 1);
-                continue;
-            };
-            if word.validate().is_err() {
-                invalid.push(i + 1);
-                continue;
-            }
-            let k = (word.text.clone(), word.py.clone());
-            if let Some(existing) = seen.get(&k) {
-                word.id = existing.id.clone();
-                if existing == &word {
-                    duplicate += 1;
-                    continue;
-                }
-                conflict += 1;
-                if !overwrite {
-                    continue;
-                }
-            } else {
-                added += 1;
-                word.id = Uuid::new_v4().to_string();
-            }
-            seen.insert(k, word.clone());
-            writes.push(word);
-        }
-        let mut summary = tf!(
-            "New: {} · Duplicates: {} · Conflicts: {} · Errors: {} · Invalid lines: {:?}",
-            added,
-            duplicate,
-            conflict,
-            invalid.len(),
-            &invalid[..invalid.len().min(24)]
-        );
-        if apply {
-            let tx = self
-                .conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            for word in writes {
-                store(&tx, &self.device, &mut Record::Word(word))?;
-            }
-            tx.commit()?;
-            summary.push_str(tr!(". Valid entries saved"));
-        }
-        Ok(Reply::message(summary))
     }
 }
 
@@ -373,7 +338,7 @@ fn search_rows(db: &Connection, query: &str, section: Option<SearchSection>) -> 
     // Only settings requests are paged. One extra result indicates truncation.
     let limit = section.map_or(i64::MAX as usize, |_| SearchSection::PAGE_SIZE + 1);
     let mut rows = Rows::default();
-    if section != Some(SearchSection::Words) {
+    if section.is_none() || section == Some(SearchSection::Phrases) {
         let mut phrases = db.prepare(
             "SELECT id,code,text,rank FROM user_phrases
              WHERE instr(text,?1) OR instr(code,?1) ORDER BY code,rank,id LIMIT ?2",
@@ -397,7 +362,9 @@ fn search_rows(db: &Connection, query: &str, section: Option<SearchSection>) -> 
         "SELECT id,text,py,weight,note FROM user_words
          WHERE instr(text,?1) OR instr(py,?1) ORDER BY text,py LIMIT ?2",
     )?;
-    let mut words = words.query_and_then(params![query, limit], |r| -> Result<Word> {
+    let hidden = section == Some(SearchSection::Hidden);
+    let word_limit = if hidden { 0 } else { limit };
+    let mut words = words.query_and_then(params![query, word_limit], |r| -> Result<Word> {
         let mut word = Word {
             id: r.get(0)?,
             text: r.get(1)?,
@@ -414,9 +381,13 @@ fn search_rows(db: &Connection, query: &str, section: Option<SearchSection>) -> 
     rows.words = words.by_ref().take(first).collect::<Result<_>>()?;
     let mut prefs = db.prepare(
         "SELECT scheme,input,key,state FROM candidate_prefs
-         WHERE instr(key,?1) OR instr(input,?1) ORDER BY scheme,input,key LIMIT ?2",
+         WHERE (instr(key,?1) OR instr(input,?1)) AND (?3 IS NULL OR state = ?3)
+         ORDER BY scheme,input,key LIMIT ?2",
     )?;
-    let mut cursor = prefs.query(params![query, limit - rows.words.len()])?;
+    let state = hidden
+        .then(|| serde_json::to_string(&Preference::Hide))
+        .transpose()?;
+    let mut cursor = prefs.query(params![query, limit - rows.words.len(), state])?;
     while let Some(r) = cursor.next()? {
         let p = Pref {
             scheme: r.get(0)?,
@@ -431,6 +402,56 @@ fn search_rows(db: &Connection, query: &str, section: Option<SearchSection>) -> 
         rows.words.push(word?);
     }
     Ok(rows)
+}
+
+fn move_phrase(db: &Connection, device: &str, id: &str, neighbor: &str, up: bool) -> Result<()> {
+    let stale = tr!("Phrase order changed. Refresh the list and try again.");
+    let id = id.strip_prefix("p:").context(stale)?;
+    let neighbor = neighbor.strip_prefix("p:").context(stale)?;
+    let mut query = db.prepare(
+        "SELECT id, code, text, rank FROM user_phrases
+         WHERE code = (SELECT code FROM user_phrases WHERE id = ?)
+         ORDER BY rank, id",
+    )?;
+    let mut group = query
+        .query_map([id], |r| {
+            Ok(Phrase {
+                id: r.get(0)?,
+                code: r.get(1)?,
+                text: r.get(2)?,
+                rank: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let i = group.iter().position(|p| p.id == id).context(stale)?;
+    let j = if up {
+        i.checked_sub(1).context(stale)?
+    } else {
+        i + 1
+    };
+    ensure!(group.get(j).is_some_and(|p| p.id == neighbor), "{stale}");
+    group.swap(i, j);
+    let mut ranks: Vec<_> = group.iter().map(|p| p.rank).collect();
+    ranks.swap(i, j);
+    // Imported ranks can tie. Only renumber this trigger if exchanging the
+    // two ranks would let the stable ID tie-breaker undo the user's move.
+    if (1..group.len()).any(|n| ranks[n - 1] == ranks[n] && group[n - 1].id > group[n].id) {
+        ensure!(
+            group.len() <= 1_000_001,
+            "{}",
+            tr!("Invalid phrase or shortcut")
+        );
+        for (i, rank) in ranks.iter_mut().enumerate() {
+            *rank = i as u32;
+        }
+    }
+    for (mut phrase, rank) in group.into_iter().zip(ranks) {
+        if phrase.rank != rank {
+            phrase.rank = rank;
+            store(db, device, &mut Record::Phrase(phrase))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn store(db: &Connection, device: &str, record: &mut Record) -> Result<()> {

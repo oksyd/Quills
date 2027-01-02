@@ -55,7 +55,7 @@ export component InputPage inherits VerticalLayout {
         group: InputGroup.basics;
         title: @tr("Basic input");
         Setting {
-            label: @tr("Pinyin scheme");
+            anchor: "scheme"; label: @tr("Pinyin scheme");
             caption: State.scheme == 0 ? @tr("Use v for ü and ' for syllable boundaries.") : "";
             ComboBox {
                 width: State.field-width; model: State.schemes;
@@ -67,7 +67,7 @@ export component InputPage inherits VerticalLayout {
         if State.scheme == 4: CustomLayout {}
         Line {}
         Setting {
-            label: @tr("Punctuation");
+            anchor: "punctuation"; label: @tr("Punctuation");
             Segments {
                 first: @tr("English");
                 second: @tr("Chinese");
@@ -76,7 +76,7 @@ export component InputPage inherits VerticalLayout {
         }
         Line {}
         Setting {
-            label: @tr("Character width");
+            anchor: "width"; label: @tr("Character width");
             Segments {
                 first: @tr("Half width");
                 second: @tr("Full width");
@@ -93,34 +93,34 @@ export component InputPage inherits VerticalLayout {
         group: InputGroup.assistance;
         title: @tr("Typing assistance");
         if State.scheme == 0: Toggle {
-            label: @tr("Correct typing mistakes"); checked <=> State.correction;
+            anchor: "correction"; label: @tr("Correct typing mistakes"); checked <=> State.correction;
         }
         if State.scheme == 0: Line {}
         Toggle {
-            label: @tr("Suggest completions"); checked <=> State.completion;
+            anchor: "completion"; label: @tr("Suggest completions"); checked <=> State.completion;
             caption: @tr("Completions are inserted only when selected.");
         }
         Line {}
         Toggle {
-            label: @tr("Recognize web addresses and paths");
+            anchor: "technical"; label: @tr("Recognize web addresses and paths");
             checked <=> State.technical;
             caption: @tr("Preserve URLs, paths, versions and email addresses.");
         }
         Line {}
         Toggle {
-            label: @tr("Show annotations"); checked <=> State.annotations;
+            anchor: "annotations"; label: @tr("Show annotations"); checked <=> State.annotations;
             caption: @tr("Label corrections, completions and fuzzy matches.");
         }
         Line {}
         Toggle {
-            label: @tr("Smart ranking · Experimental"); checked <=> State.rerank;
+            anchor: "ranking"; label: @tr("Smart ranking · Experimental"); checked <=> State.rerank;
             caption: @tr("Use an on-device model to refine the order of candidates.");
         }
     }
     Card {
         compact: true;
         if State.scheme == 0: DisclosureRow {
-            label: @tr("Fuzzy Pinyin");
+            anchor: "fuzzy"; label: @tr("Fuzzy Pinyin");
             expanded <=> root.fuzzy-open;
             caption: root.count == 0 ? @tr("No pairs selected")
                 : @tr("{n} pair selected" | "{n} pairs selected" % root.count);
@@ -146,7 +146,7 @@ export component InputPage inherits VerticalLayout {
         }
         if State.scheme == 0: Line {}
         DisclosureRow {
-            label: @tr("Shortcuts");
+            anchor: "shortcuts"; label: @tr("Shortcuts");
             caption: @tr("Input mode, script, punctuation, private mode and paging");
             expanded <=> root.shortcuts-open;
         }
@@ -161,6 +161,14 @@ export component InputPage inherits VerticalLayout {
                 ResetGroup { group: InputGroup.shortcuts; }
             }
             Shortcuts {}
+            Line {}
+            Toggle {
+                anchor: "quick"; label: @tr("Quick selection");
+                checked <=> State.quick-select;
+                caption: State.scheme >= 3
+                    ? @tr("Press the apostrophe twice for the third candidate. The semicolon stays available for double Pinyin.")
+                    : @tr("Semicolon selects the second candidate. Press the apostrophe twice for the third, or once to separate syllables.");
+            }
             Line {}
             Help { text: @tr("Shift+Enter for plain text · Shift+F10 for candidate actions · Shift+Esc to undo ranking changes"); }
             Help { text: @tr("Use Shift+↑/↓ to move by syllable, Shift+Backspace/Delete to erase, or Shift+←/→ to edit a word."); }

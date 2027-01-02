@@ -1,23 +1,63 @@
 //! Read desktop state without changing the user's input sources.
-use super::{SourceIssue, State, Ui, platform};
+use super::{SettingsWindow, SourceIssue, State, Ui, platform};
+use futures_util::StreamExt;
 use slint::ComponentHandle;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{process::Command, time::timeout};
+use zbus::{Proxy, Variant};
 
 fn source_issue(sources: &str) -> SourceIssue {
     // gsettings prints an array of (type, id) pairs. An empty array
     // includes its GVariant type. Ignore unknown output formats.
     let sources = sources.trim();
-    if sources == "@a(ss) []"
+    if sources.contains("('ibus', 'quills')") {
+        // The source is listed. Confirm the actual engine before showing a hint.
+        SourceIssue::Inactive
+    } else if sources == "@a(ss) []"
         || sources == "[]"
-        || (sources.starts_with("[(")
-            && sources.ends_with(")]")
-            && !sources.contains("('ibus', 'quills')"))
+        || (sources.starts_with("[(") && sources.ends_with(")]"))
     {
         SourceIssue::Missing
     } else {
         SourceIssue::None
     }
+}
+
+// Subscribe before querying so a switch made while opening Settings cannot
+// leave a stale hint. Stop listening as soon as the user selects Quills.
+async fn wait_for_selection(window: &slint::Weak<SettingsWindow>) -> Option<()> {
+    let mut changes = timeout(Duration::from_secs(2), async {
+        let bus = zbus::connection::Builder::ibus().build().await.ok()?;
+        let proxy = Proxy::new(
+            &bus,
+            "org.freedesktop.IBus",
+            "/org/freedesktop/IBus",
+            "org.freedesktop.IBus",
+        )
+        .await
+        .ok()?;
+        let changes = proxy.receive_signal("GlobalEngineChanged").await.ok()?;
+        let reply = proxy.call_method("GetGlobalEngine", &()).await.ok()?;
+        let body = reply.body();
+        let Variant::Structure(descriptor) = body.deserialize::<Variant<'_>>().ok()? else {
+            return None;
+        };
+        let Variant::Str(name) = descriptor.fields().get(2)? else {
+            return None;
+        };
+        (name.as_str() != "quills").then_some(changes)
+    })
+    .await
+    .ok()??;
+    window
+        .upgrade_in_event_loop(|w| w.global::<State>().set_source_issue(SourceIssue::Inactive))
+        .ok()?;
+    while let Some(event) = changes.next().await {
+        if event.body().deserialize::<&str>().ok() == Some("quills") {
+            break;
+        }
+    }
+    Some(())
 }
 
 async fn check() -> SourceIssue {
@@ -51,19 +91,43 @@ pub(super) async fn read_setting(schema: &str, key: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&result.stdout).trim().to_owned())
 }
 
+async fn check_health(window: &slint::Weak<SettingsWindow>) {
+    while let Ok(status) = timeout(Duration::from_millis(800), platform::management::health()).await
+    {
+        let (message, retry) = status.unwrap_or_default();
+        let sent = window.upgrade_in_event_loop(move |w| {
+            let state = w.global::<State>();
+            if message.is_empty() && state.get_practice_limited() {
+                state.invoke_prepare_practice(true);
+            }
+            state.set_health(message.into());
+        });
+        if sent.is_err() || retry == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(retry)).await;
+    }
+}
+
+async fn check_gnome(window: &slint::Weak<SettingsWindow>) {
+    if !std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|v| v.split(':').any(|s| s.eq_ignore_ascii_case("GNOME")))
+    {
+        return;
+    }
+    let mut issue = check().await;
+    if issue == SourceIssue::Inactive {
+        wait_for_selection(window).await;
+        issue = SourceIssue::None;
+    }
+    let _ = window.upgrade_in_event_loop(move |w| w.global::<State>().set_source_issue(issue));
+}
+
 impl Ui {
     pub(super) fn check_source(&self) {
-        if !std::env::var("XDG_CURRENT_DESKTOP")
-            .is_ok_and(|v| v.split(':').any(|s| s.eq_ignore_ascii_case("GNOME")))
-        {
-            return;
-        }
         let weak = self.window.clone();
         let task = self.rt.spawn(async move {
-            let issue = check().await;
-            let _ = weak.upgrade_in_event_loop(move |w| {
-                w.global::<State>().set_source_issue(issue);
-            });
+            tokio::join!(check_health(&weak), check_gnome(&weak));
         });
         if let Some(previous) = self.source_check.replace(Some(task)) {
             previous.abort();
@@ -105,7 +169,11 @@ mod tests {
         ] {
             assert_eq!(source_issue(value), SourceIssue::Missing);
         }
-        for value in ["[('xkb', 'us'), ('ibus', 'quills')]\n", "", "unavailable"] {
+        assert_eq!(
+            source_issue("[('xkb', 'us'), ('ibus', 'quills')]\n"),
+            SourceIssue::Inactive
+        );
+        for value in ["", "unavailable"] {
             assert_eq!(source_issue(value), SourceIssue::None);
         }
     }

@@ -4,6 +4,23 @@ use anyhow::{Context, Result};
 use reqx::prelude::ErrorCode;
 use slint::ComponentHandle;
 
+pub(super) fn refresh_engine(ui: &Ui) {
+    let weak = ui.window.clone();
+    ui.rt.spawn(async move {
+        let version = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::platform::management::running_version(),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        let _ = weak.upgrade_in_event_loop(move |w| {
+            w.global::<State>().set_engine_version(version.into());
+        });
+    });
+}
+
 fn display(s: &State, status: Status) {
     let version = match &status {
         Status::Available(v) | Status::Ready(v) | Status::InstallFailed(v, _) => v.to_string(),
@@ -101,6 +118,9 @@ pub(super) fn request(ui: &Ui, s: &State, action: &str) -> Result<()> {
     let updated = !s.get_installed_version().is_empty();
     let installed = updated || updates::supported();
     if action == "update-status" {
+        if installed {
+            refresh_engine(ui);
+        }
         s.set_update_supported(installed);
         s.set_update_enabled(installed && updates::enabled(&ui.paths));
         if !s.get_proxy_dirty() {

@@ -15,6 +15,10 @@ pub enum Scheme {
 }
 
 impl Scheme {
+    pub fn uses_semicolon(self) -> bool {
+        matches!(self, Self::Microsoft | Self::Custom)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Full => "full",
@@ -33,6 +37,14 @@ pub enum Mode {
     Chinese,
     English,
     Bypass,
+}
+
+// Match the identifier alphabet accepted by the IBus bridge.
+pub(crate) fn valid_app_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -85,6 +97,7 @@ pub struct Config {
     /// Older profiles with custom page keys keep just those bindings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_keys: Option<PageKeys>,
+    pub quick_select: bool,
     pub annotations: bool,
     pub completion: bool,
     pub rerank: bool,
@@ -123,6 +136,7 @@ impl Default for Config {
             technical: true,
             page_size: 5,
             page_keys: None,
+            quick_select: false,
             annotations: false,
             completion: false,
             rerank: false,
@@ -145,6 +159,13 @@ impl Default for Config {
 }
 
 impl Config {
+    pub(crate) fn requires_resource_reload(&self, previous: &Self) -> bool {
+        self.scheme != previous.scheme
+            || self.keymap != previous.keymap
+            || self.completion != previous.completion
+            || self.rerank != previous.rerank
+    }
+
     pub fn effective_page_keys(&self) -> PageKeys {
         self.page_keys
             .unwrap_or_else(|| PageKeys::default_for(&self.shortcuts))

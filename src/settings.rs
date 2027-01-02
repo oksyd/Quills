@@ -6,6 +6,7 @@ mod editing;
 mod keys;
 mod practice;
 mod preferences;
+mod search;
 mod setup;
 mod updates;
 mod window;
@@ -14,14 +15,14 @@ use window::{Page, WindowState};
 
 use crate::{
     config::{AppRule, Config, Fuzzy, Mode, PageKeys, Scheme},
-    engine::{Snapshot, pinyin, session::Session},
+    engine::pinyin,
     paths::{self, AppPaths},
     platform,
     storage::{Reply, Request, Scope},
 };
 use anyhow::{Context, Result, bail, ensure};
 use slint::{ComponentHandle, ModelRc, SharedString, winit_030::WinitWindowAccessor};
-use std::{cell::RefCell, collections::BTreeMap, fs, path::PathBuf, rc::Rc, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, fs, path::PathBuf, rc::Rc};
 use tokio::runtime::{Handle, Runtime};
 
 slint::include_modules!();
@@ -63,6 +64,7 @@ pub fn run(paths: AppPaths, rt: &Runtime) -> Result<()> {
         .select()?;
     slint::set_xdg_app_id(NAME)?;
     let window = SettingsWindow::new()?;
+    search::install(&window);
     keys::install(&window);
     preferences::install(&window, rt.handle().clone());
     window::install(&window);
@@ -87,8 +89,7 @@ pub fn run(paths: AppPaths, rt: &Runtime) -> Result<()> {
         pending: RefCell::new(None),
         source_check: RefCell::new(None),
         draft: RefCell::new(config),
-        clock: Instant::now(),
-        practice: RefCell::new(None),
+        practice: RefCell::default(),
     });
     dictionary::install(&window, ui.clone());
     let controller = ui.clone();
@@ -196,6 +197,7 @@ fn fill_input(s: &State, c: &Config, only: Option<InputGroup>) {
         s.set_fuzzy_in(c.fuzzy.in_ing);
     }
     if include(InputGroup::Shortcuts) {
+        s.set_quick_select(c.quick_select);
         s.set_shortcuts(pairs(&c.shortcuts));
     }
 }
@@ -268,6 +270,7 @@ fn read(s: &State, mut c: Config) -> Result<Config> {
     };
     c.page_size = s.get_count() as usize;
     let selected = keys::page_keys(s.get_page_keys());
+    c.quick_select = s.get_quick_select();
     // Editing a primary shortcut must not silently change the selected pair.
     if c.page_keys != Some(selected) {
         c.page_keys = (selected != PageKeys::default_for(&c.shortcuts)).then_some(selected);
@@ -301,8 +304,7 @@ struct Ui {
     saved: RefCell<Config>,
     pending: RefCell<Option<Config>>,
     source_check: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    clock: Instant,
-    practice: RefCell<Option<(Snapshot, Session)>>,
+    practice: RefCell<practice::Practice>,
     window: slint::Weak<SettingsWindow>,
 }
 
@@ -328,6 +330,7 @@ impl Ui {
     ) {
         let paths = self.paths.clone();
         let weak = self.window.clone();
+        let changes_dictionaries = r.changes_dictionaries();
         self.rt.spawn(async move {
             let reply = platform::request(&paths, r).await.map_err(|error| {
                 // The service already localizes these messages. Keep the
@@ -338,12 +341,24 @@ impl Ui {
                     None => error,
                 }
             });
-            let _ = weak.upgrade_in_event_loop(move |w| done(w, reply));
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                if changes_dictionaries && reply.is_ok() {
+                    w.global::<State>().invoke_prepare_practice(true);
+                }
+                done(w, reply);
+            });
         });
     }
 
     fn send_armed(&self, r: Request, action: &str, approval: Option<String>) {
         let action = action.to_owned();
+        let phrases = matches!(r, Request::ImportPhrases { .. });
+        let clears_words = matches!(
+            r,
+            Request::Clear {
+                scope: Scope::Words | Scope::All
+            }
+        );
         let english = crate::i18n::is_english();
         let extension = match &r {
             Request::InstallDomain { name, file } => Some((name.clone(), file.clone())),
@@ -352,6 +367,23 @@ impl Ui {
         };
         self.request(r, move |w, reply| {
             let s = w.global::<State>();
+            if matches!(action.as_str(), "import" | "undo-import") {
+                s.set_importing(false);
+            }
+            if let Ok(result) = &reply {
+                if action == "import"
+                    && let Ok(token) = result.data::<String>()
+                {
+                    s.set_undo_import(token.into());
+                    s.set_undo_phrases(phrases);
+                }
+                if clears_words
+                    || action == "undo-import"
+                    || (action == "restore" && result.data::<Scope>().ok() != Some(Scope::Config))
+                {
+                    s.set_undo_import("".into());
+                }
+            }
             if action == "status" && s.get_en() != english {
                 return;
             }
@@ -376,7 +408,10 @@ impl Ui {
                 return;
             }
             if reply.is_ok()
-                && matches!(action.as_str(), "import" | "restore" | "clear")
+                && matches!(
+                    action.as_str(),
+                    "import" | "undo-import" | "restore" | "clear"
+                )
                 && Page::from(s.get_page()) == Page::Dictionaries
                 && dictionary.get_tab() < 2
             {
@@ -421,12 +456,16 @@ impl Ui {
         Ok(())
     }
 
-    fn act(&self, s: &State, action: &str) -> Result<()> {
+    fn act(self: &Rc<Self>, s: &State, action: &str) -> Result<()> {
         if action == "close" && s.get_proxy_dirty() {
             updates::save_proxy(self, s);
         }
         if action == "check-source" {
             self.check_source();
+            self.refresh_app_rules();
+            if Page::from(s.get_page()) == Page::About && s.get_update_supported() {
+                updates::refresh_engine(self);
+            }
             return Ok(());
         }
         if action == "open-keyboard" {
@@ -476,20 +515,17 @@ impl Ui {
             ensure!(metadata.is_file(), tr!("Choose a regular file"));
             let import = action.ends_with("import");
             let key = format!(
-                "{import}|{}|{}|{}|{:?}",
+                "{import}|{}|{}|{}|{}|{:?}",
                 path.display(),
                 s.get_overwrite(),
+                s.get_transfer_phrases(),
                 metadata.len(),
                 metadata.modified()?
             );
             if action.starts_with("preview-") || s.get_confirm().as_str() != key {
                 let (request, preview) = if import {
                     (
-                        Request::Import {
-                            file: path,
-                            apply: false,
-                            overwrite: s.get_overwrite(),
-                        },
+                        Request::import(path, false, s.get_overwrite(), s.get_transfer_phrases()),
                         "preview-import",
                     )
                 } else {
@@ -635,15 +671,11 @@ impl Ui {
             "remove" => Request::RemoveDomain {
                 name: s.get_domain().to_string(),
             },
-            "import" => Request::Import {
-                file: file()?,
-                apply: true,
-                overwrite: s.get_overwrite(),
+            "import" => Request::import(file()?, true, s.get_overwrite(), s.get_transfer_phrases()),
+            "undo-import" => Request::UndoImport {
+                token: s.get_undo_import().to_string(),
             },
-            "export" => Request::Export {
-                file: file()?,
-                overwrite: false,
-            },
+            "export" => Request::export(file()?, false, s.get_transfer_phrases()),
             "backup" => Request::Backup {
                 file: file()?,
                 scope,
@@ -659,6 +691,7 @@ impl Ui {
                 remote: action == "remote",
             },
             "doctor" => {
+                self.check_source();
                 self.doctor();
                 self.send(Request::Status, "status");
                 return Ok(());
@@ -694,6 +727,9 @@ impl Ui {
             }
             _ => bail!(tr!("Unknown action")),
         };
+        if matches!(action, "import" | "undo-import") {
+            s.set_importing(true);
+        }
         self.send(request, action);
         Ok(())
     }
@@ -711,10 +747,26 @@ fn show_reply(s: &State, r: Reply, action: &str) -> Result<()> {
             s.set_domain("".into());
             s.invoke_action("list".into());
         }
+        "preview-import" if !r.body.is_empty() => {
+            let preview = r.data::<crate::storage::ImportPreview>()?;
+            let mut summary = preview.summary();
+            for example in preview.examples {
+                summary.push('\n');
+                summary.push_str(&example);
+            }
+            s.set_file_preview(summary.into());
+            if preview.changes == 0 {
+                s.set_confirm("".into());
+                s.set_notice(tr!("No changes to import.").into());
+            } else {
+                s.set_notice("".into());
+            }
+            return Ok(());
+        }
         "preview-import" | "preview-restore" => {
             s.set_file_preview(r.message.clone().into());
         }
-        "clear" | "restore" | "import" => {
+        "clear" | "restore" | "import" | "undo-import" => {
             s.set_file_preview("".into());
             s.set_conflicts(ModelRc::default());
             s.set_conflict_id("".into());

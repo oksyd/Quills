@@ -79,6 +79,7 @@ pub struct RankChange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CandidateEdit {
+    AddWord { text: String, py: String },
     Rank(RankChange),
     Forget(String),
     RestoreWord(String, Stat),

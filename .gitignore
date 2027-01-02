@@ -57,6 +57,7 @@
 /window.toml
 quills-backup*
 quills-words.tsv
+quills-phrases.jsonl
 quills-report.txt
 my-words.tsv
 writer.lock

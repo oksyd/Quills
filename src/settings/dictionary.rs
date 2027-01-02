@@ -9,6 +9,7 @@ use crate::{
         learning::{Preference, word_key},
         pinyin,
     },
+    i18n::excerpt,
     storage::{Phrase, Pref, Record, Request, Rows, Word},
 };
 use anyhow::{Context, Result, ensure};
@@ -22,6 +23,104 @@ pub(super) fn install(window: &SettingsWindow, ui: Rc<Ui>) {
         if let Some(window) = controller.window.upgrade() {
             search(&controller, &window.global::<Dictionary>());
         }
+    });
+    let controller = ui.clone();
+    dictionary.on_move_phrase(move |index, up| {
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        let d = window.global::<Dictionary>();
+        if d.get_tab() != 1 || d.get_current().editing || d.get_searching() {
+            return;
+        }
+        let rows = d.get_results();
+        let neighbor = index + if up { -1 } else { 1 };
+        let (Some(item), Some(other)) = (
+            rows.row_data(index as usize),
+            rows.row_data(neighbor as usize),
+        ) else {
+            return;
+        };
+        if item.reading != other.reading {
+            return;
+        }
+        let generation = d.get_search_generation();
+        d.set_searching(true);
+        controller.request(
+            Request::MovePhrase {
+                id: item.key.to_string(),
+                neighbor: other.key.to_string(),
+                up,
+            },
+            move |window, result| {
+                let d = window.global::<Dictionary>();
+                if d.get_search_generation() != generation {
+                    return;
+                }
+                if let Err(error) = result {
+                    window
+                        .global::<State>()
+                        .set_notice(error.to_string().into());
+                }
+                d.invoke_search();
+            },
+        );
+    });
+    let controller = ui.clone();
+    dictionary.on_suggest_reading(move |word| {
+        let word = word.to_string();
+        let path = controller.paths.resource_dir.join("dictionaries/base.qd");
+        let weak = controller.window.clone();
+        controller.rt.spawn_blocking(move || {
+            let Ok(options) = crate::engine::dictionary::readings(&path, &word) else {
+                return;
+            };
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                let d = window.global::<Dictionary>();
+                let mut draft = d.get_current();
+                if d.get_tab() != 0
+                    || !draft.editing
+                    || draft.busy
+                    || !draft.entry.key.is_empty()
+                    || draft.entry.word != word.as_str()
+                {
+                    return;
+                }
+                if !draft.manual_reading
+                    && !options.iter().any(|py| draft.entry.reading == py.as_str())
+                    && let Some(first) = options.first()
+                {
+                    draft.entry.reading = first.as_str().into();
+                    d.set_current(draft);
+                }
+                d.set_readings(ModelRc::new(VecModel::from(
+                    options.into_iter().map(Into::into).collect::<Vec<_>>(),
+                )));
+            });
+        });
+    });
+    let controller = ui.clone();
+    dictionary.on_restore_hidden(move |mut entry| {
+        if entry.preference != 2 || !entry.key.starts_with("c:") {
+            return;
+        }
+        entry.preference = 3;
+        let Ok(request) = entry_request(&entry, EntryChange::Ranking) else {
+            return;
+        };
+        controller.request(request, move |window, reply| {
+            let d = window.global::<Dictionary>();
+            if d.get_tab() != 0 || d.get_current().editing || !d.get_hidden_only() {
+                return;
+            }
+            if let Err(error) = reply {
+                window
+                    .global::<State>()
+                    .set_notice(error.to_string().into());
+            } else {
+                d.invoke_search();
+            }
+        });
     });
     dictionary.on_write(move |change| {
         let Some(window) = ui.window.upgrade() else {
@@ -154,10 +253,19 @@ fn search(ui: &Ui, d: &Dictionary) {
     }
     let section = if tab == 1 {
         SearchSection::Phrases
+    } else if d.get_hidden_only() {
+        SearchSection::Hidden
     } else {
         SearchSection::Words
     };
-    d.invoke_clear_search();
+    // An edited query clears its results immediately. A move only refreshes
+    // the affected rows, preserving the list viewport and keyboard focus.
+    let keep_position = tab == 1 && d.get_results().row_count() > 0;
+    if keep_position {
+        d.set_search_generation(d.get_search_generation().wrapping_add(1));
+    } else {
+        d.invoke_clear_search();
+    }
     let generation = d.get_search_generation();
     let query = current.query;
     d.set_searching(true);
@@ -185,9 +293,21 @@ fn search(ui: &Ui, d: &Dictionary) {
                 Ok(rows) => {
                     let (entries, truncated) = result_rows(rows, tab == 1);
                     d.set_truncated(truncated);
-                    d.set_results(ModelRc::new(VecModel::from(entries)));
+                    let visible = d.get_results();
+                    if keep_position && visible.row_count() == entries.len() {
+                        for (i, entry) in entries.into_iter().enumerate() {
+                            if visible.row_data(i).as_ref() != Some(&entry) {
+                                visible.set_row_data(i, entry);
+                            }
+                        }
+                    } else {
+                        d.set_results(ModelRc::new(VecModel::from(entries)));
+                    }
                 }
-                Err(error) => d.set_search_error(error.to_string().into()),
+                Err(error) => {
+                    d.set_results(ModelRc::default());
+                    d.set_search_error(error.to_string().into());
+                }
             }
         },
     );
@@ -320,16 +440,7 @@ fn result_rows(rows: Rows, phrases: bool) -> (Vec<EntryRow>, bool) {
             .into_iter()
             .take(LIMIT)
             .map(|p| EntryRow {
-                label: format!(
-                    "{}    ·    {}",
-                    p.code.chars().take(15).collect::<String>(),
-                    p.text
-                        .chars()
-                        .take(28)
-                        .collect::<String>()
-                        .replace(['\r', '\n'], " ")
-                )
-                .into(),
+                label: format!("{}    ·    {}", excerpt(&p.code, 15), excerpt(&p.text, 44)).into(),
                 key: format!("p:{}", p.id).into(),
                 word: p.text.into(),
                 reading: p.code.into(),
@@ -346,12 +457,7 @@ fn result_rows(rows: Rows, phrases: bool) -> (Vec<EntryRow>, bool) {
     let mut out = vec![];
     for w in rows.words.into_iter().take(word_limit) {
         out.push(EntryRow {
-            label: format!(
-                "{}    ·    {}",
-                w.text.chars().take(18).collect::<String>(),
-                w.py.chars().take(24).collect::<String>()
-            )
-            .into(),
+            label: format!("{}    ·    {}", excerpt(&w.text, 18), excerpt(&w.py, 24)).into(),
             key: format!("w:{}", w.id).into(),
             word: w.text.into(),
             reading: w.py.into(),
@@ -364,13 +470,7 @@ fn result_rows(rows: Rows, phrases: bool) -> (Vec<EntryRow>, bool) {
         if let Some((text, py)) = p.key.split_once('\t') {
             let (preference, tag) = preferences::preference_label(&p.state);
             out.push(EntryRow {
-                label: format!(
-                    "{tag}    ·    {}    ·    {}    ·    {}",
-                    p.scheme,
-                    p.input.chars().take(16).collect::<String>(),
-                    text.chars().take(16).collect::<String>()
-                )
-                .into(),
+                label: tag.into(),
                 key: Record::Pref(p.clone()).id().into(),
                 word: text.into(),
                 reading: py.into(),

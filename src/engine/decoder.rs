@@ -43,6 +43,18 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    // The displayed traditional spelling can differ from dictionary
+    // keys. Only split at known, one-syllable-per-character boundaries.
+    pub(super) fn has_character_readings(&self) -> bool {
+        let size = self.keys.iter().try_fold(0, |len, key| {
+            let (text, py) = key.split_once('\t')?;
+            let n = text.chars().count();
+            (text.chars().all(pinyin::is_han) && n == py.split_whitespace().count())
+                .then_some(len + n)
+        });
+        !self.keys.is_empty() && size == Some(self.text.chars().count())
+    }
+
     pub(super) fn technical_terms(&self, lex: &Lexicon) -> usize {
         self.keys
             .iter()
@@ -82,7 +94,7 @@ impl Candidate {
         }
     }
 
-    fn literal(s: &str, end: usize) -> Self {
+    pub(super) fn literal(s: &str, end: usize) -> Self {
         Self {
             text: s.to_owned(),
             end,
@@ -94,19 +106,42 @@ impl Candidate {
             fluency: None,
         }
     }
-    pub fn label(&self, annotations: bool) -> String {
-        if !annotations {
-            return self.text.clone();
+    pub fn needs_preview(&self) -> bool {
+        self.text.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+            || (self.text.len() > 40
+                && self
+                    .text
+                    .chars()
+                    .take(41)
+                    .map(|c| if c.is_ascii() { 1 } else { 2 })
+                    .sum::<usize>()
+                    > 40)
+    }
+
+    pub fn corrected_reading(&self) -> Option<String> {
+        if self.kind != Kind::Correction {
+            return None;
         }
+        let key = self.preference_key()?;
+        let (_, py) = key.split_once('\t')?;
+        Some(crate::i18n::excerpt(py, 40))
+    }
+
+    pub fn label(&self, annotations: bool) -> String {
+        let text = crate::i18n::inline_text(&self.text);
         let hint = match self.kind {
-            Kind::Exact => return self.text.clone(),
+            _ if !annotations => return text,
+            Kind::Exact => return text,
             Kind::Abbreviated => tr!("Abbreviated"),
             Kind::Fuzzy => tr!("Fuzzy"),
             Kind::Correction => tr!("Correction"),
             Kind::Completion => tr!("Completion"),
             Kind::Literal => tr!("Original"),
         };
-        format!("{}  · {hint}", self.text)
+        if let Some(py) = self.corrected_reading() {
+            return format!("{text}  · {hint} · {py}");
+        }
+        format!("{text}  · {hint}")
     }
 }
 
@@ -1158,7 +1193,17 @@ impl Decoder {
             && raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
             && !direct_match
         {
+            // An initial at a word boundary can also complete an adjacent
+            // syllable (xian + g vs xiang, s + heng vs sheng). In a close
+            // race prefer the full reading, preserving explicit separators.
+            let full = snapshot.config.scheme == Scheme::Full
+                && result
+                    .iter()
+                    .any(|c| c.kind == Kind::Exact && c.text.chars().all(pinyin::is_han));
             for c in &mut result {
+                if full && c.kind == Kind::Abbreviated && c.keys.len() > 1 {
+                    c.score -= 3.;
+                }
                 c.score += q.rank.edges(&c.text);
             }
         }

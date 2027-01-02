@@ -42,13 +42,17 @@ pub fn normalize(py: &str) -> String {
         .join(" ")
 }
 
+pub(crate) fn valid_syllable(code: &str) -> bool {
+    use std::{collections::HashSet, sync::LazyLock};
+    static VALID: LazyLock<HashSet<&str>> =
+        LazyLock::new(|| SYLLABLES.split_whitespace().collect());
+    VALID.contains(code)
+}
+
 /// Fill missing syllable boundaries in user readings. A Han word supplies
 /// the desired syllable count, so "tian" can mean "tian" for 天 and "ti an"
 /// for 提案. Preserve explicitly separated or nonstandard readings as given.
 pub fn reading(text: &str, py: &str) -> String {
-    use std::{collections::HashSet, sync::LazyLock};
-    static VALID: LazyLock<HashSet<&str>> =
-        LazyLock::new(|| SYLLABLES.split_whitespace().collect());
     let code = normalize(py);
     let n = text.chars().filter(|&c| is_han(c)).count();
     if code.len() > 128
@@ -68,7 +72,7 @@ pub fn reading(text: &str, py: &str) -> String {
             .filter_map(move |end| {
                 let syl = &code[start..end];
                 let next = end + usize::from(code.as_bytes().get(end) == Some(&b' '));
-                VALID.contains(syl).then_some((syl, next))
+                valid_syllable(syl).then_some((syl, next))
             })
     };
     let mut counts = [0u128; 129];

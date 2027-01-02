@@ -54,7 +54,13 @@ fn install_probe(extensions: &Path) -> Result<()> {
                     }
                     const m = layoutManager.findMonitorForActor(caret);
                     if (m) {
+                        const badge = layoutManager.uiGroup.get_children().find(
+                            a => a.mapped && a.has_style_class_name?.('quills-mode'));
+                        const page = popup._candidateArea._buttonBox.get_children().find(
+                            a => a.mapped && a.has_style_class_name?.('quills-page'));
                         const snapshot = JSON.stringify({
+                            mode: badge?.text ?? null,
+                            page: page?.text ?? null,
                             opens, visible: popup.mapped, caret: rect(caret), popup: rect(popup),
                             monitor: [m.x, m.y, m.width, m.height], firstSearch,
                         });
@@ -77,6 +83,8 @@ fn install_probe(extensions: &Path) -> Result<()> {
 
 #[derive(Debug, serde::Deserialize)]
 struct Geometry {
+    mode: Option<String>,
+    page: Option<String>,
     opens: usize,
     visible: bool,
     caret: [f64; 4],
@@ -585,6 +593,26 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             assert_eq!(before.popup, after.popup);
             seat.key(0xff1b).await?;
             ensure!(!snapshot(dir).await?.visible, "Esc left a stale popup");
+            seat.set_extension(CANDIDATES, true).await?;
+            seat.type_ascii(b"ni").await?;
+            let first = geometry(dir, 1920.).await?;
+            // The lexicon can change the number of available candidates.
+            let pages = first
+                .page
+                .as_deref()
+                .and_then(|label| label.strip_prefix("1/"))
+                .context("missing first page indicator")?
+                .parse::<usize>()?;
+            ensure!(pages > 1);
+            seat.key(b'='.into()).await?;
+            let second = geometry(dir, 1920.).await?;
+            assert_eq!(second.page, Some(format!("2/{pages}")));
+            assert_eq!(first.opens, second.opens);
+            assert_eq!(first.caret, second.caret);
+            assert_eq!(first.popup, second.popup);
+            seat.key(0xff1b).await?;
+            seat.set_extension(CANDIDATES, false).await?;
+            assert!(snapshot(dir).await?.page.is_none());
             app_search(&seat, dir, 1920.).await?;
             seat.shortcut(&[0xffe3], b'a'.into()).await?;
             seat.key(0xff08).await?;
@@ -603,11 +631,31 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
         }
         seat.key(b' '.into()).await?;
         app.check(&seat, &file, &["你好"]).await?;
+        if test_extension {
+            assert_eq!(snapshot(dir).await?.mode, None);
+            seat.key(0xffe1).await?;
+            assert_eq!(snapshot(dir).await?.mode.as_deref(), Some("English"));
+            seat.key(0xffe2).await?;
+            assert_eq!(snapshot(dir).await?.mode.as_deref(), Some("中文"));
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(snapshot(dir).await?.mode, None);
+            seat.key(0xffe1).await?;
+            seat.key(0xffe1).await?;
+            seat.key(b'n'.into()).await?;
+            let typing = snapshot(dir).await?;
+            ensure!(
+                typing.visible && typing.mode.is_none(),
+                "mode hint over candidates"
+            );
+            seat.key(0xff1b).await?;
+        }
         set_scale(dir, "1.5")?;
         sleep(Duration::from_millis(300)).await;
         seat.type_ascii(b"woqubasha3").await?;
         if test_extension {
             geometry(dir, 1280.).await?;
+            seat.shortcut(&[0xffe1], 0xff1b).await?; // Undo the partial selection.
+            seat.key(b'3'.into()).await?; // Select the same prefix again.
         }
         // Home, Right, Right, apostrophe, space. Only the final composition
         // may be submitted. A duplicated or partial commit fails the check.
@@ -674,6 +722,14 @@ async fn exercise_editor(app: Editor, xwayland: bool) -> Result<()> {
             seat.key(0xff51).await?;
             seat.key(b'2'.into()).await?;
             app.check(&seat, &file, &["请升级Ubuntu26.04我叫她过来"])
+                .await?;
+            // Caps Lock flushes the spelling once. Unlocking resumes Pinyin.
+            seat.type_ascii(b"ni").await?;
+            seat.key(0xffe5).await?;
+            seat.type_ascii(b"abc").await?;
+            seat.key(0xffe5).await?;
+            seat.type_ascii(b"nihao ").await?;
+            app.check(&seat, &file, &["请升级Ubuntu26.04我叫她过来niABC你好"])
                 .await?;
         }
         if app == Editor::Ptyxis {

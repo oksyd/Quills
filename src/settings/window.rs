@@ -1,5 +1,5 @@
 //! Restore window geometry and follow desktop theme and focus changes.
-use super::{SettingsWindow, State};
+use super::{Keyboard, Preferences, SettingsWindow, State};
 use crate::paths::{self, AppPaths};
 use anyhow::Result;
 use slint::{ComponentHandle, winit_030::WinitWindowAccessor};
@@ -100,23 +100,63 @@ impl WindowState {
 pub(super) fn install(window: &SettingsWindow) {
     use slint::winit_030::{
         EventResult,
-        winit::{event::WindowEvent, window::Theme},
+        winit::{
+            event::WindowEvent,
+            keyboard::{Key, ModifiersState, NamedKey},
+            window::Theme,
+        },
     };
     let theme_window = window.as_weak();
     let mut first_frame = true;
+    let mut modifiers = ModifiersState::empty();
     window.window().on_winit_window_event(move |window, event| {
         if first_frame && matches!(event, WindowEvent::RedrawRequested) {
             first_frame = false;
             WindowState::fit_display(window);
         }
         if let Some(w) = theme_window.upgrade() {
+            match event {
+                WindowEvent::ModifiersChanged(m) => modifiers = m.state(),
+                WindowEvent::Focused(false) => modifiers = ModifiersState::empty(),
+                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => match event
+                    .logical_key
+                    .as_ref()
+                {
+                    Key::Character(c)
+                        if modifiers == ModifiersState::CONTROL
+                            && c.eq_ignore_ascii_case("f")
+                            && !w.global::<Keyboard>().get_recording() =>
+                    {
+                        if !event.repeat {
+                            w.invoke_open_search();
+                        }
+                        return EventResult::PreventDefault;
+                    }
+                    Key::Named(key) if w.get_search_open() => {
+                        match key {
+                            NamedKey::Escape => w.set_search_open(false),
+                            NamedKey::ArrowUp => w.invoke_change_result(-1),
+                            NamedKey::ArrowDown => w.invoke_change_result(1),
+                            NamedKey::Tab => {
+                                w.invoke_change_result(if modifiers.shift_key() { -1 } else { 1 })
+                            }
+                            _ => return EventResult::Propagate,
+                        }
+                        return EventResult::PreventDefault;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
             let theme = match event {
                 WindowEvent::ThemeChanged(theme) => Some(*theme),
                 WindowEvent::Focused(true) => {
                     let state = w.global::<State>();
                     state.invoke_action("check-source".into());
-                    if Page::from(state.get_page()) == Page::Input {
-                        state.invoke_request_candidate_style(false);
+                    match Page::from(state.get_page()) {
+                        Page::Input => state.invoke_request_candidate_style(false),
+                        Page::Apps => w.global::<Preferences>().invoke_load_apps(),
+                        _ => {}
                     }
                     w.window().with_winit_window(|win| win.theme()).flatten()
                 }

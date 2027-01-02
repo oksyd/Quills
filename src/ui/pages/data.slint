@@ -4,6 +4,9 @@ import { Preferences } from "preferences.slint";
 
 component DataTools inherits Card {
     private property <int> task;
+    private property <bool> requested: State.target == "local";
+    changed requested => { if root.requested && root.task == 0 { root.select(1); } }
+    init => { if root.requested { root.select(1); } }
     function select(index: int) {
         root.task = index;
         State.file = "";
@@ -12,7 +15,7 @@ component DataTools inherits Card {
         State.scope = index == 3 ? 3 : 0;
     }
     Setting {
-        label: @tr("Local data");
+        anchor: "local"; label: @tr("Local data");
         caption: @tr("Back up, restore or clear selected data.");
         Button {
             text: root.task == 0 ? @tr("Manage") : @tr("Close");
@@ -162,6 +165,13 @@ component CredentialsForm inherits VerticalLayout {
 
 component SyncTools inherits Card {
     private property <bool> expanded;
+    private property <bool> requested: State.target == "sync";
+    changed requested => { if root.requested { root.open(); } }
+    init => { if root.requested { root.open(); } }
+    function open() {
+        root.expanded = true;
+        if State.url == "" { root.configure(); }
+    }
     function configure() {
         Preferences.auth-message = "";
         Preferences.editing = true;
@@ -172,7 +182,7 @@ component SyncTools inherits Card {
         State.action(side);
     }
     Setting {
-        label: @tr("Sync across devices");
+        anchor: "sync"; label: @tr("Sync across devices");
         caption: @tr("Encrypted WebDAV sync for words and phrases. Learning history and app rules stay on this device.");
         Button {
             text: root.expanded ? @tr("Close")
@@ -248,20 +258,20 @@ export component PrivacyPage inherits VerticalLayout {
     init => { if !Preferences.authorizing { Preferences.editing = false; } }
     Card {
         Toggle {
-            label: @tr("Private mode");
+            anchor: "privacy"; label: @tr("Private mode");
             checked <=> State.privacy;
             caption: @tr("Pause personal words, learning and context. Unmarked password fields may be undetectable.");
         }
         Line {}
         learn := Setting {
-            label: @tr("Learn frequently used words");
+            anchor: "learning"; label: @tr("Learn frequently used words");
             caption: @tr("Learn confirmed choices and repeated word combinations. Excludes practice.");
             if !State.privacy: PowerSwitch { label: learn.label; checked <=> State.learning; }
             if State.privacy: Help { text: State.learning ? @tr("Paused") : @tr("Off"); }
         }
         Line {}
         before := Setting {
-            label: @tr("Use preceding text for suggestions");
+            anchor: "context"; label: @tr("Use preceding text for suggestions");
             caption: @tr("Keep up to 64 preceding characters in memory until focus changes.");
             if !State.privacy: PowerSwitch { label: before.label; checked <=> State.surrounding; }
             if State.privacy: Help { text: State.surrounding ? @tr("Paused") : @tr("Off"); }

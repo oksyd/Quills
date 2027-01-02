@@ -1,5 +1,5 @@
 import { Keyboard } from "keyboard.slint";
-import { State, Action } from "common.slint";
+import { State, Action, SourceIssue } from "common.slint";
 
 component KeyHint inherits HorizontalLayout {
     in property <string> key;
@@ -27,12 +27,12 @@ component Choices inherits Rectangle {
     in property <bool> wrap-page;
     private property <int> columns: wrap-page ? ceil(State.choices.length / 2) : max(1, State.choices.length);
     private property <bool> show-hint: State.practice-hint == "" && !wrap-page && self.width >= 680px && selected-label.preferred-width <= 60px;
-    private property <length> label-size: wrap-page ? 16px : 19px;
+    private property <length> label-size: wrap-page || (State.practice-actions && columns == 1) ? 16px : 19px;
     private property <length> inset: show-hint ? 38px : 26px;
     private property <length> available: self.width - (show-hint ? 132px : 0px);
     private property <length> slot: min(show-hint ? 124px : State.practice-actions ? 300px : 210px, available / columns);
     private property <length> selected-width: clamp(selected-label.preferred-width + inset + 16px,
-        slot, min(available, slot + available * 0.32));
+        slot, columns == 1 ? available : min(available, slot + available * 0.32));
     private property <length> cell: min(slot, (available - selected-width) / max(1, columns - 1));
     private property <length> extra: selected-width - cell;
 
@@ -92,7 +92,11 @@ export component Practice inherits Rectangle {
     in property <bool> focus-on-open;
     in property <bool> compact;
     private property <bool> show-hints: !compact || State.practice-english || State.practice-hint != "";
-    init => { if root.focus-on-open { input.focus(); } }
+    private property <string> privacy-note: @tr("Learning is off here");
+    init => {
+        State.prepare-practice(false);
+        if root.focus-on-open { input.focus(); }
+    }
     private property <string> switch-key: Keyboard.bindings(State.shortcuts)[0].label;
     private property <bool> empty: State.practice == "" && State.composed == "";
     private property <length> inset: 20px;
@@ -105,7 +109,10 @@ export component Practice inherits Rectangle {
         font-size: 19px;
         accessible-role: none;
     }
-    private property <string> hint: State.practice-english ? @tr("English mode · type to practice") :
+    private property <string> select-hint: @tr("Select Quills in the top bar to use it in other apps.");
+    private property <string> hint: State.source-issue == SourceIssue.inactive && !input.has-focus
+        ? root.select-hint
+        : State.practice-english ? @tr("English mode · type to practice") :
         State.scheme != 0 ? @tr("Try your double Pinyin layout") :
         @tr("Type nihao, then press Space");
 
@@ -147,18 +154,12 @@ export component Practice inherits Rectangle {
             overflow: elide; accessible-live-region: polite;
         }
         Rectangle { horizontal-stretch: 1; }
-        Image {
-            width: 21px;
-            source: @image-url("../icons/shield.svg");
-            colorize: State.muted;
-            image-fit: contain;
-            accessible-label: State.practice-hint != "" && State.choices.length > 0 ? @tr("Learning is off here") : "";
-        }
         if State.practice-hint == "" || State.choices.length == 0: Text {
-            text: @tr("Learning is off here");
+            text: root.privacy-note;
             font-size: 14px;
             color: State.muted;
             vertical-alignment: center;
+            accessible-role: none;
         }
     }
 
@@ -169,6 +170,8 @@ export component Practice inherits Rectangle {
         forward-focus: input;
         accessible-role: text-input;
         accessible-label: @tr("Pinyin practice");
+        accessible-description: State.source-issue == SourceIssue.inactive
+            ? root.select-hint + " " + root.privacy-note : root.privacy-note;
         accessible-value: State.practice + State.composed;
         accessible-placeholder-text: root.hint;
 
@@ -206,7 +209,7 @@ export component Practice inherits Rectangle {
         }
         committed := Text {
             x: entry.offset;
-            text: State.practice;
+            text: State.inline-text(State.practice);
             color: State.ink;
             font-size: 28px;
             height: 100%;

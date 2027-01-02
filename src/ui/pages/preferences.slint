@@ -1,7 +1,7 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView } from "std-widgets.slint";
 import { Action, Card, Help, Line, Setting, State, Toggle } from "../components/common.slint";
 
-export struct AppOption { id: string, name: string }
+export struct AppOption { id: string, name: string, recent: bool }
 
 export global Preferences {
     in-out property <[AppOption]> applications;
@@ -85,25 +85,25 @@ export component AppsPage inherits VerticalLayout {
     function browse() {
         root.step = 1;
         Preferences.query = "";
-        Preferences.search-apps("");
+        Preferences.matches = [];
         Preferences.load-apps();
     }
     spacing: 15px;
     Card {
         Toggle {
-            label: @tr("Remember mode per application");
+            anchor: "remember"; label: @tr("Remember mode per application");
             checked <=> State.remember;
         }
         Line {}
         Toggle {
-            label: @tr("English for coding");
+            anchor: "coding"; label: @tr("English for coding");
             caption: @tr("Use English for known terminals and IDEs, Chinese for browsers and chat apps.");
             checked <=> State.presets;
         }
     }
     Card {
         Setting {
-            label: @tr("Application rules");
+            anchor: "rules"; label: @tr("Application rules");
             caption: @tr("Rules take priority over remembered mode, coding defaults and global defaults. Sensitive fields stay protected.");
             if root.step == 0: Button {
                 text: @tr("Add application");
@@ -116,7 +116,7 @@ export component AppsPage inherits VerticalLayout {
                 spacing: 10px;
                 LineEdit {
                     text <=> Preferences.query;
-                    placeholder-text: @tr("Search installed applications");
+                    placeholder-text: @tr("Search applications");
                     accessible-label: self.placeholder-text;
                     edited(value) => { Preferences.search-apps(value); }
                     accepted(value) => {
@@ -134,7 +134,8 @@ export component AppsPage inherits VerticalLayout {
                 height: min(190px, Preferences.matches.length * 38px);
                 horizontal-scrollbar-policy: always-off;
                 for app in Preferences.matches: AppEntry {
-                    label: app.name; detail: app.id;
+                    label: app.name;
+                    detail: app.recent ? (app.name == app.id ? @tr("Recent") : @tr("Recent · {}", app.id)) : app.id;
                     activate => { root.edit(app.id); }
                 }
             }

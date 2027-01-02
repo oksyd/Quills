@@ -3,6 +3,7 @@ use std::sync::{
     LazyLock,
     atomic::{AtomicBool, Ordering},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 static ENGLISH: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(system_language() == "en"));
 
@@ -32,19 +33,44 @@ pub fn set_english(english: bool) {
 }
 
 pub fn is_english() -> bool {
-    #[cfg(test)]
     if let Some(english) = OVERRIDE.get() {
         return english;
     }
     ENGLISH.load(Ordering::Relaxed)
 }
 
-#[cfg(test)]
+/// One-line labels are display-only. Preserve the user's original text for insertion.
+pub fn inline_text(text: &str) -> String {
+    if text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        text.replace("\r\n", "\n")
+            .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ↵ ")
+    } else {
+        text.to_owned()
+    }
+}
+
+pub fn excerpt(text: &str, limit: usize) -> String {
+    let Some((end, _)) = text.grapheme_indices(true).nth(limit) else {
+        return inline_text(text);
+    };
+    let mut label = inline_text(&text[..end]);
+    label.push('…');
+    label
+}
+
+#[test]
+fn excerpts_preserve_graphemes_and_mark_omissions() {
+    assert_eq!(excerpt("e\u{301}👩‍💻字", 2), "e\u{301}👩‍💻…");
+    assert_eq!(excerpt("a\r\nb", 3), "a ↵ b");
+    assert_eq!(excerpt("a\u{2028}b\u{2029}c", 4), "a ↵ b ↵ …");
+}
+
 thread_local! {
     static OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+// Scope a synchronous operation to its caller's language. A failed settings
+// write must not switch the language of the rest of the running service.
 pub fn with_english<T>(english: bool, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<bool>);
     impl Drop for Reset {
