@@ -1,8 +1,21 @@
+## [0.1.18] - 2027-01-02
+
+### 🚀 Features
+
+- Add multi-word editing, Rime imports and settings search
+
+### 🐛 Bug Fixes
+
+- Anchor the candidate popup
 ## [0.1.17] - 2027-01-02
 
 ### 🚀 Features
 
 - Add syllable editing, plain text mode and adaptive candidate lists
+
+### ⚙️ Miscellaneous Tasks
+
+- Release quills version 0.1.17
 ## [0.1.16] - 2027-01-01
 
 ### 🚀 Features
